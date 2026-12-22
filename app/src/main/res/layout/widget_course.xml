@@ -11,7 +11,6 @@
     <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginStart="10dp">
         <TextView android:id="@+id/widget_name" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#182641" android:textSize="14sp" android:textFontWeight="600" android:maxLines="1" android:ellipsize="end" />
         <TextView android:id="@+id/widget_detail" android:fontFeatureSettings="tnum" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="#68758E" android:textSize="11sp" android:maxLines="1" android:ellipsize="end" />
-        <Chronometer android:id="@+id/widget_countdown" android:fontFeatureSettings="tnum" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="#182641" android:textSize="11sp" android:maxLines="1" android:ellipsize="end" android:visibility="gone" />
-        <TextView android:id="@+id/widget_state" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="#68758E" android:textSize="11sp" android:maxLines="1" android:visibility="gone" />
+        <TextView android:id="@+id/widget_state" android:fontFeatureSettings="tnum" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="#68758E" android:textSize="11sp" android:maxLines="1" android:ellipsize="end" android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

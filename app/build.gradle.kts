@@ -14,8 +14,8 @@ android {
         applicationId = "cn.nuist.pocket"
         minSdk = 30
         targetSdk = 36
-        versionCode = 38
-        versionName = "1.0.0"
+        versionCode = 41
+        versionName = "1.1.0"
         testInstrumentationRunner = "cn.nuist.pocket.WidgetLayoutInstrumentation"
     }
     buildFeatures { compose = true; buildConfig = true }

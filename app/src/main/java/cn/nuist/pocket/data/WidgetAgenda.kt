@@ -2,21 +2,51 @@ package cn.nuist.pocket.data
 
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.Duration
+import java.time.format.DateTimeFormatter
+
+private val widgetClockFormat = DateTimeFormatter.ofPattern("HH:mm")
+internal fun LocalDateTime.widgetTime(): String = format(widgetClockFormat)
 
 enum class WidgetCourseState { WAITING, IMMINENT, ONGOING }
+
+internal data class WidgetCountdown(val minutes: Long, val nextChange: LocalDateTime)
 
 data class WidgetCourseEntry(
     val course: CourseSlot, val start: LocalDateTime?, val end: LocalDateTime?,
     val state: WidgetCourseState,
 ) {
-    val countdownTarget: LocalDateTime? get() = when (state) {
-        WidgetCourseState.IMMINENT -> start
-        WidgetCourseState.ONGOING -> end
-        WidgetCourseState.WAITING -> null
+    internal fun countdown(now: LocalDateTime): WidgetCountdown? {
+        val target = when (state) {
+            WidgetCourseState.IMMINENT -> start
+            WidgetCourseState.ONGOING -> end
+            WidgetCourseState.WAITING -> null
+        } ?: return null
+        if (!target.isAfter(now)) return null
+        // Round up so the last partial minute still reads 1, then refresh at the exact boundary.
+        val minutes = Duration.between(now, target).minusNanos(1).toMinutes() + 1
+        return WidgetCountdown(minutes, target.minusMinutes(minutes - 1))
+    }
+
+    internal fun status(remaining: WidgetCountdown?, compact: Boolean = false): String? = when (state) {
+        WidgetCourseState.IMMINENT -> when {
+            remaining == null -> null
+            compact -> "${remaining.minutes}分后上课"
+            else -> "即将上课 · ${remaining.minutes} 分钟后开始"
+        }
+        WidgetCourseState.ONGOING -> when {
+            remaining == null -> if (end == null) "下课待定" else null
+            compact -> "${remaining.minutes}分后下课"
+            else -> "上课中 · ${remaining.minutes} 分钟后下课"
+        }
+        WidgetCourseState.WAITING -> if (start == null) "时间待定" else null
     }
 }
 
-data class WidgetAgenda(val date: LocalDate, val entries: List<WidgetCourseEntry>, val nextChange: LocalDateTime)
+data class WidgetAgenda(val date: LocalDate, val entries: List<WidgetCourseEntry>, val nextChange: LocalDateTime) {
+    internal fun nextRefresh(now: LocalDateTime, visibleCount: Int = entries.size): LocalDateTime = entries.asSequence().take(visibleCount)
+        .mapNotNull { it.countdown(now)?.nextChange }.fold(nextChange, ::minOf)
+}
 
 /** A course with an unknown end remains visible; never pretend it has already finished. */
 fun widgetAgenda(schedule: WidgetSchedule, now: LocalDateTime): WidgetAgenda {

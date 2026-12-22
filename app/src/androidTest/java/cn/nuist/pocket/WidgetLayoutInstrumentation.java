@@ -70,7 +70,9 @@ public class WidgetLayoutInstrumentation extends Instrumentation {
                         measure(context, size, report);
                     }
                 }
-                // Also measure common four/five-column launcher sizes and a narrow layout.
+                // Measure the smallest layout as well as common four/five-column sizes.
+                report.append("\nsimulatedSize=112x116");
+                measureLayout(context, new SizeF(112, 116), report, 1, -1);
                 for (SizeF size : new SizeF[]{new SizeF(276, 455), new SizeF(349, 455), new SizeF(203, 337)}) {
                     report.append("\nsimulatedSize=").append(size);
                     measure(context, size, report);
@@ -107,17 +109,21 @@ public class WidgetLayoutInstrumentation extends Instrumentation {
         if (footer != 0) root.setViewVisibility(footer, View.GONE);
         int container = resource(context, "id", "widget_courses");
         root.removeAllViews(container);
-        int rowLayout = resource(context, "layout", size.getWidth() < 260 ? "widget_course_compact" : "widget_course");
+        boolean compact = size.getWidth() < 260 || size.getHeight() < 232;
+        if (compact) {
+            int pad = Math.round(6 * context.getResources().getDisplayMetrics().density);
+            root.setViewPadding(resource(context, "id", "widget_root"), pad, pad, pad, pad);
+        }
+        int rowLayout = resource(context, "layout", compact ? "widget_course_compact" : "widget_course");
         for (int i = 0; i < courseCount; i++) {
             RemoteViews row = new RemoteViews(context.getPackageName(), rowLayout);
             row.setTextViewText(resource(context, "id", "widget_start"), "10:10");
             row.setTextViewText(resource(context, "id", "widget_end"), "11:50");
             row.setTextViewText(resource(context, "id", "widget_name"), "雷达与卫星气象学基础（测量样例）");
             row.setTextViewText(resource(context, "id", "widget_detail"), "第3–4节 | 示例教室 | 示例教师");
-            int state = context.getResources().getIdentifier("widget_state", "id", context.getPackageName());
-            if (state != 0) row.setViewVisibility(state, View.GONE);
-            row.setViewVisibility(resource(context, "id", "widget_countdown"), i == 0 ? View.VISIBLE : View.GONE);
-            row.setTextViewText(resource(context, "id", "widget_countdown"), "上课中 · 54:15 后下课");
+            int state = resource(context, "id", "widget_state");
+            row.setViewVisibility(state, i == 0 ? View.VISIBLE : View.GONE);
+            row.setTextViewText(state, size.getWidth() < 172 ? "97分" : compact ? "97分后下课" : "上课中 · 97 分钟后下课");
             root.addView(container, row);
         }
         if (todoCount >= 0) {

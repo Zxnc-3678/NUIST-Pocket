@@ -43,6 +43,13 @@ class SchoolAccessTest {
                 .jsonObject.getValue("value").jsonPrimitive.content)
         }
     }
+    @Test fun largerPageLoadsFortySevenRoomsWithOnePost() = runBlocking {
+        val ids = Array(47) { "N${it + 101}" }
+        val http = FakeTransport(listOf(page(ids.size, *ids)))
+        val result = SchoolApi(http).rooms(semester, LocalDate.of(2026, 10, 22), StudyBuilding.WENDE)
+        assertEquals(ids.toList(), result.rooms.map { it.code })
+        assertEquals("50", http.requests.single().fields["pageSize"])
+    }
     @Test fun missingPageNeverBecomesPartialSuccess() = runBlocking {
         val http = FakeTransport(listOf(page(3, "N101"), page(3)))
         try { SchoolApi(http).rooms(semester, LocalDate.of(2026, 10, 22), StudyBuilding.WENDE); fail("Expected failure") }

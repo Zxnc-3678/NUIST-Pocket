@@ -58,14 +58,14 @@ class SchoolDataTest {
         assertEquals(Occupancy.OCCUPIED, decodeOccupancy("0_01,1_04"))
         assertEquals(Occupancy.NO_MARK, decodeOccupancy("0_01,0_04"))
     }
-    @Test fun roomSamplesDoNotClaimAllPagesOrWholeBlockFree() {
+    @Test fun syntheticRoomSamplesLoadAndCombineStatusAcrossPeriods() {
         val page = SchoolParser.classrooms(asset("rooms-demo.json"))
-        assertEquals(56, page.total); assertEquals(10, page.rows.size); assertFalse(page.complete)
-        val room = page.rows.single { it.name == "明德N108" }
+        assertEquals(6, page.total); assertEquals(6, page.rows.size)
+        val room = page.rows.single { it.code == "DEMO-002" }
         assertEquals(Occupancy.OCCUPIED, room.status(7))
         assertEquals(Occupancy.NO_MARK, room.status(8))
         assertEquals(Occupancy.OCCUPIED, room.status(7..8))
-        assertEquals(Occupancy.UNKNOWN, page.rows.single { it.name == "明德N005" }.status(1..2))
+        assertEquals(Occupancy.UNKNOWN, page.rows.single { it.code == "DEMO-001" }.status(1..2))
     }
     @Test fun negativeTotalSizeDoesNotHideExamRows() {
         assertEquals(4, SchoolParser.exams(asset("exams-demo.json")).size)

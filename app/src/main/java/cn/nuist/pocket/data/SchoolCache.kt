@@ -7,6 +7,7 @@ import java.time.LocalDate
 
 class SchoolCache(context: Context, private val track: StudentTrack = AppPreferences(context).studentTrack) {
     private val prefs = context.getSharedPreferences(track.cacheName, Context.MODE_PRIVATE)
+    internal val roomQueries by lazy { RoomQueryCache(context, track) }
     val loginRequired: Boolean get() = prefs.getBoolean("login_required", false)
     fun markLoginRequired() { schoolSnapshots.mutate(track) { prefs.edit { putBoolean("login_required", true) } } }
     fun load(): LiveSchoolData? = runCatching {
@@ -33,7 +34,13 @@ class SchoolCache(context: Context, private val track: StudentTrack = AppPrefere
         }.toString()
         schoolSnapshots.mutate(track) {
             prefs.edit { putString("snapshot", safe); if (verified) remove("login_required") }
+            if (verified) schoolSnapshots.markVerified(track)
         }
     }
-    fun clear() { schoolSnapshots.mutate(track) { prefs.edit { clear() } } }
+    fun clear() {
+        schoolSnapshots.resetSession(track) {
+            prefs.edit { clear() }
+            if (track.supportsRooms) roomQueries.clear()
+        }
+    }
 }

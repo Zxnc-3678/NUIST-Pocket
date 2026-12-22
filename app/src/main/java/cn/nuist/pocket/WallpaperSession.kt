@@ -1,11 +1,9 @@
 package cn.nuist.pocket
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntSize
 import cn.nuist.pocket.data.WallpaperLibrary
 import cn.nuist.pocket.data.WallpaperLibraryState
 import kotlinx.coroutines.CancellationException
@@ -23,13 +21,11 @@ internal class WallpaperSession(context: Context, private val scope: CoroutineSc
     var error by mutableStateOf<String?>(null)
         private set
 
-    private data class Frame(val path: String, val images: TimetableWallpaperImages)
-    private data class Glass(val viewport: IntSize, val bitmap: ImageBitmap)
+    private data class Frame(val path: String, val bitmap: Bitmap)
     private var frame by mutableStateOf<Frame?>(null)
-    private val glassByPath = mutableMapOf<String, Glass>()
 
-    val images: TimetableWallpaperImages?
-        get() = frame?.takeIf { it.path in library?.paths.orEmpty() }?.images
+    val bitmap: Bitmap?
+        get() = frame?.takeIf { it.path in library?.paths.orEmpty() }?.bitmap
 
     fun change(operation: WallpaperLibrary.() -> WallpaperLibraryState) {
         if (busy) return
@@ -38,7 +34,6 @@ internal class WallpaperSession(context: Context, private val scope: CoroutineSc
         scope.launch {
             try {
                 val next = withContext(Dispatchers.IO) { store.operation() }
-                glassByPath.keys.retainAll(next.paths.toSet())
                 library = next
             } catch (failure: CancellationException) {
                 throw failure
@@ -50,23 +45,15 @@ internal class WallpaperSession(context: Context, private val scope: CoroutineSc
         }
     }
 
-    suspend fun display(path: String?, viewport: IntSize) {
+    suspend fun display(path: String?) {
         if (path == null) {
             frame = null
             return
         }
-        val original = frame?.takeIf { it.path == path }?.images?.original
-            ?: withContext(Dispatchers.IO) { store.load(path) } ?: return
-        val glass = glassByPath[path]?.takeIf { it.viewport == viewport }
-        val prepared = if (glass != null) TimetableWallpaperImages(original, glass.bitmap)
-        else withContext(Dispatchers.Default) {
-            prepareTimetableWallpaper(original, viewport.width, viewport.height)
-        }
-        // Publish the full image and its matching glass layer together, including after rapid changes.
-        if (library?.activeWallpaperPath == path) {
-            if (glass == null) glassByPath[path] = Glass(viewport, prepared.glass)
-            frame = Frame(path, prepared)
-        }
+        val original = frame?.takeIf { it.path == path }?.bitmap
+            ?: withContext(Dispatchers.IO) { store.load(path)?.apply { prepareToDraw() } } ?: return
+        if (library?.activeWallpaperPath != path) return
+        frame = Frame(path, original)
     }
 }
 
@@ -75,10 +62,8 @@ internal fun rememberWallpaperSession(): WallpaperSession {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val session = remember(context, scope) { WallpaperSession(context, scope) }
-    val configuration = LocalConfiguration.current
-    val viewport = IntSize(configuration.screenWidthDp, configuration.screenHeightDp)
     val path = session.library?.activeWallpaperPath
     LaunchedEffect(session) { session.change { initializeForLaunch() } }
-    LaunchedEffect(session, path, viewport) { session.display(path, viewport) }
+    LaunchedEffect(session, path) { session.display(path) }
     return session
 }

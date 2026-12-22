@@ -87,7 +87,7 @@ import kotlinx.coroutines.withContext
                         Surface(color = cardSurface, shape = innerShape, modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("今天 · 今日课表", Modifier.weight(1f), color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                                     Icon(Icons.Outlined.Refresh, null, Modifier.size(22.dp), tint = accentText)
                                 }
                             }
@@ -107,7 +107,7 @@ import kotlinx.coroutines.withContext
                 }
             }
             Button(shape = PocketShapes.Control, onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text("添加今日课表到桌面") }
-            Text("长按桌面可手动添加，长按小组件可调整大小。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            Text("长按桌面小组件，拖动边缘调整宽高。低于三格高时优先展示课表。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
         SettingsSection {
             Text("小组件外观", fontWeight = FontWeight.Medium)
@@ -168,7 +168,7 @@ import kotlinx.coroutines.withContext
                 Text("在小组件底部显示待办", Modifier.weight(1f), fontWeight = FontWeight.Medium)
                 Switch(showTodos, onCheckedChange = { showTodos = it; preferences.showTodos = it; refresh() })
             }
-            Text("优先显示今天和逾期未完成事项，都完成后预览明天。较大的小组件最多显示两条，空间不足时只显示项数；点待办区域进入全部未完成列表。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            Text("优先显示今天和逾期未完成事项，都完成后预览明天。三格高起按空间显示项数或最多两条待办，点桌面待办区可打开全部未完成列表。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
     }
 }

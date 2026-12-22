@@ -64,22 +64,22 @@ class TodoTest {
         assertEquals(2, layout.todoRows)
         assertTrue(layout.showSummary)
     }
-    @Test fun shortWidgetsKeepOneClassAndTaskSummary() {
+    @Test fun shortWidgetsReserveSpaceForCoursesEvenWhenTasksExist() {
         val layout = widgetTodoLayout(554, 202, 1f, 3, 3)
-        assertEquals(1, layout.courseCapacity)
+        assertEquals(2, layout.courseCapacity)
         assertEquals(0, layout.todoRows)
-        assertTrue(layout.showSummary)
+        assertFalse(layout.showSummary)
         val smaller = widgetTodoLayout(554, 184, 1f, 3, 3)
-        assertEquals(1, smaller.courseCapacity)
+        assertEquals(2, smaller.courseCapacity)
         assertFalse(smaller.showSummary)
     }
     @Test fun layoutBudgetsFitAcrossSizesAndLargeFonts() {
         for (width in listOf(180, 203, 276, 349, 554)) for (height in listOf(120, 160, 184, 250, 337, 374, 455, 600)) {
             for (scale in listOf(1f, 1.3f, 1.8f, 2f)) {
                 val layout = widgetTodoLayout(width, height, scale, 5, 4)
-                val row = widgetCourseRowDp(widgetLayoutPolicy(width, height, scale).compact)
-                val used = minOf(5, layout.courseCapacity) * row + if (layout.showSummary) 28 + 28 * layout.todoRows else 0
-                assertTrue("$width x $height @$scale", used <= (height / scale - WIDGET_HEADER_DP).coerceAtLeast(0f))
+                val policy = widgetLayoutPolicy(width, height, scale)
+                val used = minOf(5, layout.courseCapacity) * policy.rowDp + if (layout.showSummary) 28 + 28 * layout.todoRows else 0
+                assertTrue("$width x $height @$scale", used <= policy.availableDp)
             }
         }
     }

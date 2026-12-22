@@ -156,16 +156,29 @@ object SchoolParser {
 
     fun classrooms(raw: String): ClassroomPage {
         val data = module(raw, "cxjsqk")
-        val rooms = rows(data).map { row ->
-            Classroom(
-                row.string("JASDM") ?: throw SchoolDataException("教室缺少编码"),
-                row.string("JASMC") ?: "未命名教室", row.string("JXLDM").orEmpty(),
-                row.string("JASLXDM_DISPLAY").orEmpty(), row.int("LC"), row.int("SKZWS"),
-                (1..20).associateWith { row.string("JC$it") },
-            )
-        }
+        val rooms = rows(data).map(::classroom)
         return ClassroomPage(rooms, data.int("totalSize")?.takeIf { it >= 0 },
             data.int("pageNumber") ?: 1, data.int("pageSize") ?: rooms.size)
+    }
+
+    internal fun classroom(row: JsonObject): Classroom = Classroom(
+        row.string("JASDM") ?: throw SchoolDataException("教室缺少编码"),
+        row.string("JASMC") ?: "未命名教室", row.string("JXLDM").orEmpty(),
+        row.string("JASLXDM_DISPLAY").orEmpty(), row.int("LC"), row.int("SKZWS"),
+        (1..20).associateWith { row.string("JC$it") },
+    )
+
+    internal fun safeClassroomRow(room: Classroom): JsonObject = buildJsonObject {
+        put("JASDM", room.code); put("JASMC", room.name); put("JXLDM", room.building)
+        put("JASLXDM_DISPLAY", room.type)
+        room.floor?.let { put("LC", it) }; room.seats?.let { put("SKZWS", it) }
+        room.cells.keys.forEach { number ->
+            when (room.status(number)) {
+                Occupancy.NO_MARK -> put("JC$number", "0_0")
+                Occupancy.OCCUPIED -> put("JC$number", "1_0")
+                Occupancy.UNKNOWN -> Unit
+            }
+        }
     }
 
     fun exams(raw: String): List<Exam> = rows(module(raw, "cxxsksap")).mapIndexed { index, row ->

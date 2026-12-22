@@ -31,7 +31,7 @@ internal object PocketShapes {
 internal val LocalPocketImmersive = compositionLocalOf { false }
 
 @Composable
-private fun immersiveEdge(): Color = Color.White.copy(alpha = if (LocalPocketDark.current) 0.15f else 0.50f)
+private fun immersiveEdge(): Color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (LocalPocketDark.current) 0.14f else 0.08f)
 
 private val courseColors = listOf(0xFF477CAB, 0xFFB27D32, 0xFF526AA6, 0xFFAD667E, 0xFF428874, 0xFF8764AB)
 
@@ -67,7 +67,7 @@ internal fun PocketCard(
 
 @Composable
 private fun pocketCardSurface(color: Color): Color =
-    if (LocalPocketImmersive.current) color.copy(alpha = if (LocalPocketDark.current) 0.62f else 0.72f) else color
+    if (LocalPocketImmersive.current) color.copy(alpha = if (LocalPocketDark.current) 0.86f else 0.88f) else color
 
 @Composable
 internal fun pocketCardBorder(): BorderStroke {

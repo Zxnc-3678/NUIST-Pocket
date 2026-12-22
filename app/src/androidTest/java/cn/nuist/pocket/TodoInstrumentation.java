@@ -141,14 +141,15 @@ public final class TodoInstrumentation {
                         view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
                         view.layout(0,0,width,height);
                         View footer = view.findViewById(resource(target,"id","widget_todos"));
-                        check(footer.getVisibility() == View.VISIBLE, "todo footer visible");
-                        check(footer.getBottom() <= height && footer.getTop() >= 0, "footer fits");
+                        boolean showFooter = size[1] >= 232;
+                        check(footer.getVisibility() == (showFooter ? View.VISIBLE : View.GONE), "todo footer follows height");
+                        if (showFooter) check(footer.getBottom() <= height && footer.getTop() >= 0, "footer fits");
                         check(view.findViewById(resource(target,"id",android.os.Build.VERSION.SDK_INT >= 31 ? "widget_wallpaper" : "widget_wallpaper_legacy")).getVisibility() == View.VISIBLE, "custom background rendered");
                         if (android.os.Build.VERSION.SDK_INT >= 31) {
                             android.graphics.drawable.ColorDrawable veil = (android.graphics.drawable.ColorDrawable)view.findViewById(resource(target,"id","widget_veil")).getBackground();
                             check(android.graphics.Color.alpha(veil.getColor()) == 40*255/100, "launcher receives 40 percent fade");
                         }
-                        report.append("\nrender=").append(size[0]).append('x').append(size[1]).append(" footerFits=true");
+                        report.append("\nrender=").append(size[0]).append('x').append(size[1]).append(" footerVisible=").append(showFooter);
                     }
                     if (android.os.Build.VERSION.SDK_INT>=31) {
                         for (int[] size : new int[][]{{346,374},{455,276},{320,400},{600,240}}) {

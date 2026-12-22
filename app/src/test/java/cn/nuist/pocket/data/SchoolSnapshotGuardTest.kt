@@ -44,6 +44,29 @@ class SchoolSnapshotGuardTest {
         assertTrue(guard.publish(token, { undergraduate }) { })
     }
 
+    @Test fun classroomQuerySurvivesEditsAndSuccessfulSyncInSameSession() {
+        val guard = SchoolSnapshotGuard()
+        val query = guard.captureSession { undergraduate }
+        guard.mutate(undergraduate) { }
+        guard.mutate(undergraduate) { guard.markVerified(undergraduate) }
+        assertNotNull(guard.withSession(query, { undergraduate }) { })
+        assertNull(guard.withSession(query, { undergraduate }, requireUnchangedVerification = true) {
+            fail("Older expiry invalidated a verified session")
+        })
+    }
+
+    @Test fun classroomQueryCannotSaveAfterClearingOrSwitchingAccounts() {
+        val guard = SchoolSnapshotGuard()
+        var track = undergraduate
+        val previousAccount = guard.captureSession { track }
+        guard.resetSession(track) { }
+        assertNull(guard.withSession(previousAccount, { track }) { fail("Cleared results were restored") })
+        val previousTrack = guard.captureSession { track }
+        guard.mutate { track = graduate }
+        guard.mutate { track = undergraduate }
+        assertNull(guard.withSession(previousTrack, { track }) { fail("Switched sessions were mixed") })
+    }
+
     @Test fun currentTrackIsCheckedEvenIfCallerForgotToInvalidate() {
         val guard = SchoolSnapshotGuard()
         val token = guard.capture { undergraduate }

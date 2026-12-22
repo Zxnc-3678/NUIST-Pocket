@@ -6,6 +6,16 @@ import org.junit.Test
 class TimetableLayoutTest {
     private fun course(name: String, first: Int = 1, last: Int = 2, week: Int = 8, room: String = "明德") =
         CourseSlot(name, name, name, "老师", room, 1, first, last, setOf(week), null, null, "2026-2027-1")
+    @Test fun weekGroupingKeepsEmptyDaysAndSortsSplitAlternativesByActiveWeek() {
+        val rows = listOf(course("跨段", 4, 9, 7), course("晚课", 9, 10), course("周日").copy(weekday = 7))
+        val days = timetableDays(rows, 8, true)
+        assertEquals((1..7).toList(), days.keys.toList())
+        assertTrue(days.getValue(2).isEmpty())
+        assertEquals(listOf(4, 5, 9), days.getValue(1).map { it.first })
+        assertEquals("晚课", days.getValue(1).last().groups.first().course.name)
+        assertEquals("周日", days.getValue(7).single().groups.single().course.name)
+        assertEquals(1, timetableDays(rows, 8, false).getValue(1).size)
+    }
     @Test fun inactiveAlternativesDoNotCoverActiveClass() {
         val block = timetableBlocks(listOf(course("其他周", week = 7), course("本周")), 1, 8, true).single()
         assertEquals("本周", block.groups.first().course.name)

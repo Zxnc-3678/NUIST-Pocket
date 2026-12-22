@@ -31,8 +31,10 @@ internal class CourseEdits(
     val rawNames: Map<String, String>,
     val courses: List<CourseSlot>,
     val lastWeek: Int,
-    val update: ((CourseOverrides) -> CourseOverrides) -> Boolean,
-)
+    private val save: ((CourseOverrides) -> CourseOverrides, () -> Unit) -> Unit,
+) {
+    fun update(onSaved: () -> Unit = {}, change: (CourseOverrides) -> CourseOverrides) = save(change, onSaved)
+}
 
 internal sealed interface CourseSheetPage {
     data class Details(val groups: List<OverviewCourseGroup>, val week: Int, val actionsFirst: Boolean = false) : CourseSheetPage
@@ -117,7 +119,7 @@ private fun CourseDetails(
                             title = { Text("删除这门手动课程？") },
                             text = { Text("这门课的所有排课周次都会移除。") },
                             confirmButton = { TextButton(onClick = {
-                                if (edits.update { it.copy(customCourses = it.customCourses.filterNot { row -> row.id == custom.id }) }) onClose()
+                                edits.update(onClose) { it.copy(customCourses = it.customCourses.filterNot { row -> row.id == custom.id }) }
                             }) { Text("删除") } },
                             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
                     } else {
@@ -126,12 +128,12 @@ private fun CourseDetails(
                             TextButton(onClick = { onPage(CourseSheetPage.Move(slot, page.week, origin)) }) { Text("临时调课") }
                             TextButton(onClick = {
                                 val rule = SessionException(origin, SessionAction.SUSPEND)
-                                if (edits.update { it.copy(sessions = it.sessions + (origin to rule)) }) onClose()
+                                edits.update(onClose) { it.copy(sessions = it.sessions + (origin to rule)) }
                             }) { Text("本周停课") }
                         }
                         val sessionKeys = occurrences.map { it.first }.filter { it in edits.rules.sessions }
                         if (course.courseKey in edits.rules.appearances || sessionKeys.isNotEmpty()) TextButton(onClick = {
-                            if (edits.update { it.copy(appearances = it.appearances - course.courseKey, sessions = it.sessions - sessionKeys.toSet()) }) onClose()
+                            edits.update(onClose) { it.copy(appearances = it.appearances - course.courseKey, sessions = it.sessions - sessionKeys.toSet()) }
                         }) { Text("恢复教务默认") }
                     }
                 }
@@ -172,12 +174,12 @@ private fun CourseAppearanceEditor(course: CourseSlot, edits: CourseEdits, onClo
         CourseColorPicker(color) { color = it }
         CourseFormActions(onClose, enabled = true, saveLabel = "保存") {
             val name = shortName.trim().takeIf { it.isNotEmpty() && it != course.name }
-            if (edits.update {
+            edits.update(onClose) {
                 val key = course.courseKey
                 val appearances = if (name == null && color == null) it.appearances - key
                     else it.appearances + (key to CourseAppearanceOverride(name, color))
                 it.copy(appearances = appearances)
-            }) onClose()
+            }
         }
     }
 }
@@ -378,11 +380,11 @@ private fun CourseTimingEditor(
             if (move != null) {
                 val rule = SessionException(move.origin, SessionAction.RESCHEDULE, week, weekday, firstPeriod, lastPeriod,
                     exactStart, exactEnd, room.trim().ifEmpty { null })
-                if (edits.update { it.copy(sessions = it.sessions + (move.origin to rule)) }) onClose()
+                edits.update(onClose) { it.copy(sessions = it.sessions + (move.origin to rule)) }
             } else {
                 val value = CustomCourse(requireNotNull(customId), name.trim(), room.trim(), teacher.trim(),
                     if (repeat) repeatWeeks else setOf(week), weekday, occupied.first, occupied.last, exactStart, exactEnd, color)
-                if (edits.update { it.copy(customCourses = it.customCourses.filterNot { row -> row.id == value.id } + value) }) onClose()
+                edits.update(onClose) { it.copy(customCourses = it.customCourses.filterNot { row -> row.id == value.id } + value) }
             }
         }
     }

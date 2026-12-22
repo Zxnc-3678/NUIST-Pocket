@@ -100,7 +100,7 @@ internal fun SettingsScreen(preferences: AppPreferences, status: SettingsStatus,
                                 SettingsEntryDivider()
                                 SettingsEntry("课表数据", "手动导入、学期起始日与演示", Icons.AutoMirrored.Outlined.List) { page = SettingsPage.DATA }
                                 SettingsEntryDivider()
-                                SettingsEntry("面对面分享课表", "扫码分享或查看收到的独立课表", Icons.Outlined.Share) { settingsContext.startActivity(Intent(settingsContext, ShareTimetableActivity::class.java)) }
+                                SettingsEntry("面对面分享课表", "蓝牙传课表、扫码或文件分享", Icons.Outlined.Share) { settingsContext.startActivity(Intent(settingsContext, ShareTimetableActivity::class.java)) }
                             } }
                             item { SettingsGroup("外观与提醒") {
                                 SettingsEntry("外观与启动", "深浅模式、主题色、课表装潢和默认页面", Icons.Outlined.Edit) { page = SettingsPage.APPEARANCE }
@@ -176,7 +176,7 @@ internal fun SettingsScreen(preferences: AppPreferences, status: SettingsStatus,
                                         }
                                         if (!status.connected && status.cacheLabel == null) Text("请先登录学校账号再同步。", fontSize = 12.sp, color = muted)
                                         OutlinedButton(shape = PocketShapes.Control, enabled = !status.busy && !status.importing, onClick = actions.login, modifier = Modifier.fillMaxWidth()) { Text(if (status.connected || status.cacheLabel != null) "重新登录学校" else "登录学校账号") }
-                                        Text("重新登录会清除上一账号的学校缓存。会话到期后的处理和数据说明，可在“使用指南”查看。", color = muted, fontSize = 12.sp)
+                                        Text("重新登录会清除学校缓存和本地课程调整。同一账号请优先使用同步。", color = muted, fontSize = 12.sp)
                                         TextButton(onClick = actions.schoolWeb, modifier = Modifier.fillMaxWidth()) { Text("打开学校教务网页") }
                                         TextButton(enabled = !status.busy && !status.importing, onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth()) { Text("退出登录并清除学校与导入数据", color = MaterialTheme.colorScheme.error) }
                                     } }
@@ -237,7 +237,7 @@ internal fun SettingsScreen(preferences: AppPreferences, status: SettingsStatus,
         }
         if (showReleaseNotes) ReleaseHighlights { showReleaseNotes = false }
         if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("退出并清除本机数据？") },
-            text = { Text("将清除学校登录会话、课表、考试和导入课表。个人待办、主题、壁纸与提醒偏好保留。") },
+            text = { Text("将清除学校登录会话、课表、考试、导入课表及当前培养类型的所有本地课程调整。个人待办、主题、壁纸与提醒偏好保留。") },
             confirmButton = { TextButton(onClick = { confirmClear = false; actions.logout() }) { Text("退出并清除") } },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } })
     }
@@ -284,8 +284,7 @@ private fun SettingsEntryDivider() {
 
 @Composable private fun AppearanceControls(preferences: AppPreferences, wallpapers: WallpaperSession, opacity: TimetableOpacity, onChange: () -> Unit) {
     val context = LocalContext.current
-    val dark = LocalPocketDark.current
-    val wallpaper = wallpapers.images
+    val wallpaper = wallpapers.bitmap
     var home by remember { mutableStateOf(preferences.homeTab) }
     var themeMode by remember { mutableStateOf(preferences.themeMode) }
     var accent by remember { mutableIntStateOf(preferences.themeAccent) }
@@ -300,7 +299,7 @@ private fun SettingsEntryDivider() {
     var fade by remember { mutableFloatStateOf(preferences.wallpaperFade.toFloat()) }
     val timetableColors by produceState(emptyList<Int>(), wallpaper) {
         value = emptyList()
-        if (wallpaper != null) value = withContext(Dispatchers.Default) { ThemeAccent.wallpaperColors(wallpaper.original) }
+        if (wallpaper != null) value = withContext(Dispatchers.Default) { ThemeAccent.wallpaperColors(wallpaper) }
     }
     val widgetColors by produceState(emptyList<Int>(), context) {
         value = withContext(Dispatchers.IO) {
@@ -371,8 +370,7 @@ private fun SettingsEntryDivider() {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TimetableRecipe.entries.forEach { recipe ->
                             val matches = cardStyle == recipe.style && gridStyle == recipe.grid &&
-                                opacity.alpha == recipe.opacity / 100f && fade == recipe.fade.toFloat() && blur == recipe.blur &&
-                                (dark || recipe.style != CourseCardStyle.LiquidGlass || opacity.lightGlassAlpha == DEFAULT_LIGHT_GLASS_OPACITY / 100f)
+                                opacity.alpha == recipe.opacity / 100f && fade == recipe.fade.toFloat() && blur == recipe.blur
                             PocketChoiceChip(selected = matches, onClick = {
                                 preferences.applyTimetableRecipe(recipe)
                                 cardStyle = recipe.style
@@ -415,7 +413,7 @@ private fun SettingsEntryDivider() {
                 }
                 if (wallpaper != null) {
                     Column {
-                        TimetableOpacitySlider(opacity, cardStyle)
+                        TimetableOpacitySlider(opacity)
                         Text("壁纸淡化 ${fade.toInt()}%", fontSize = 13.sp, style = tabularTextStyle())
                         Slider(value = fade, onValueChange = { fade = it },
                             valueRange = WALLPAPER_FADE_RANGE.first.toFloat()..WALLPAPER_FADE_RANGE.last.toFloat(),

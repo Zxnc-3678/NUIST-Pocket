@@ -21,20 +21,61 @@ class WidgetAgendaTest {
         assertEquals("课程", widgetAgenda(normal, at("08:00")).entries.single().course.name)
     }
 
+    @Test fun hiddenRowsSkipMinuteTicksButKeepTheirCourseBoundaries() {
+        val now = at("10:11:20")
+        val agenda = widgetAgenda(snapshot(course()), now)
+        assertEquals(at("10:12"), agenda.nextRefresh(now, 1))
+        assertEquals(at("11:50"), agenda.nextRefresh(now, 0))
+    }
+
+    @Test fun foregroundClockWakesAtMinuteMidnightAndSecondBoundaries() {
+        assertEquals(1000L, nextScheduleTickMillis(at("23:59:59"), emptyList()))
+        assertEquals(1L, nextScheduleTickMillis(at("10:59:59.999999"), emptyList()))
+        assertEquals(500L, nextScheduleTickMillis(at("10:11:19.500"), listOf(LocalTime.parse("10:11:20"))))
+        assertEquals(40000L, nextScheduleTickMillis(at("10:11:20"), listOf(LocalTime.parse("10:11:20"))))
+    }
+
     @Test fun imminentStartsExactlyFifteenMinutesBeforeClass() {
         val data = snapshot(course())
         assertEquals(WidgetCourseState.WAITING, widgetAgenda(data, at("09:54:59")).entries.single().state)
         val result = widgetAgenda(data, at("09:55"))
-        assertEquals(WidgetCourseState.IMMINENT, result.entries.single().state)
-        assertEquals(at("10:10"), result.entries.single().countdownTarget)
+        val entry = result.entries.single()
+        assertEquals(WidgetCourseState.IMMINENT, entry.state)
+        assertEquals("即将上课 · 15 分钟后开始", entry.status(entry.countdown(at("09:55"))))
         assertEquals(at("10:10"), result.nextChange)
+        assertEquals(at("09:56"), result.nextRefresh(at("09:55")))
     }
-    @Test fun ongoingCountdownTargetsTheActualEndOfTheCourseBlock() {
+    @Test fun ongoingCountsDownToTheActualEndOfTheCourseBlock() {
         val result = widgetAgenda(snapshot(course()), at("10:10"))
-        assertEquals(WidgetCourseState.ONGOING, result.entries.single().state)
-        assertEquals(at("11:50"), result.entries.single().countdownTarget)
+        val entry = result.entries.single()
+        assertEquals(WidgetCourseState.ONGOING, entry.state)
+        assertEquals("上课中 · 100 分钟后下课", entry.status(entry.countdown(at("10:10"))))
         assertEquals(at("11:50"), result.nextChange)
+        assertEquals(at("10:11"), result.nextRefresh(at("10:10")))
         assertEquals(WidgetCourseState.ONGOING, widgetAgenda(snapshot(course()), at("11:49:59")).entries.single().state)
+    }
+    @Test fun countdownAtEightOhThreeUsesTheActualNineFortyEnd() {
+        val schedule = snapshot(course(start = "08:00", end = "09:40"))
+        val entry = widgetAgenda(schedule, at("08:03")).entries.single()
+        val remaining = entry.countdown(at("08:03"))
+        assertEquals(WidgetCountdown(97, at("08:04")), remaining)
+        assertEquals("上课中 · 97 分钟后下课", entry.status(remaining))
+        assertEquals("97分后下课", entry.status(remaining, compact = true))
+        assertEquals("09:40", entry.end?.widgetTime())
+        assertEquals(90L, entry.countdown(at("08:10:30"))!!.minutes)
+        assertEquals(WidgetCountdown(1, at("09:40")), entry.countdown(at("09:39:59")))
+        assertNull(entry.countdown(at("09:40")))
+        assertNull(entry.countdown(at("23:55")))
+        assertTrue(widgetAgenda(schedule, at("09:40")).entries.isEmpty())
+    }
+    @Test fun minuteChangesFollowTheCustomEndEvenWhenItIncludesSeconds() {
+        val schedule = snapshot(course(start = "08:00", end = "09:40:25"))
+        val now = at("08:03:24")
+        val agenda = widgetAgenda(schedule, now)
+        val entry = agenda.entries.single()
+        assertEquals(WidgetCountdown(98, at("08:03:25")), entry.countdown(now))
+        assertEquals(WidgetCountdown(97, at("08:04:25")), entry.countdown(at("08:03:25")))
+        assertEquals(at("08:03:25"), agenda.nextRefresh(now))
     }
     @Test fun finishedCourseIsRemovedAtItsEndAndAfternoonRemains() {
         val result = widgetAgenda(snapshot(course(), course(name = "下午", start = "13:45", end = "15:25")), at("11:50"))
@@ -48,6 +89,7 @@ class WidgetAgendaTest {
         assertEquals("明天", result.entries.single().course.name)
         assertEquals(WidgetCourseState.WAITING, result.entries.single().state)
         assertEquals(date.plusDays(1).atStartOfDay(), result.nextChange)
+        assertEquals(result.nextChange, result.nextRefresh(at("11:50")))
     }
     @Test fun noCoursesTodayAlsoPreviewsTomorrowAndNoCoursesTomorrowIsAnEmptyPreview() {
         val withTomorrow = widgetAgenda(snapshot(course(day = 5)), at("08:00"))
@@ -61,13 +103,16 @@ class WidgetAgendaTest {
         val result = widgetAgenda(snapshot(course(end = null)), at("18:00"))
         assertEquals(date, result.date)
         assertEquals(WidgetCourseState.ONGOING, result.entries.single().state)
-        assertNull(result.entries.single().countdownTarget)
+        val entry = result.entries.single()
+        assertNull(entry.countdown(at("18:00")))
+        assertEquals("下课待定", entry.status(null))
     }
     @Test fun timingFallsBackToPeriodDictionary() {
         val data = snapshot(course(start = null, end = null)).copy(periods = listOf(
             Period(3, LocalTime.of(10, 10), LocalTime.of(10, 55), true),
             Period(4, LocalTime.of(11, 5), LocalTime.of(11, 50), true)))
-        assertEquals(at("11:50"), widgetAgenda(data, at("10:30")).entries.single().countdownTarget)
+        val entry = widgetAgenda(data, at("10:30")).entries.single()
+        assertEquals(WidgetCountdown(80, at("10:31")), entry.countdown(at("10:30")))
     }
     @Test fun beforeAndAfterMidnightSelectCorrectActualDay() {
         val data = snapshot(course(), course(day = 5, name = "周五"))
@@ -90,6 +135,7 @@ class WidgetAgendaTest {
         val result = widgetAgenda(data, at("10:10"))
         assertEquals(2, result.entries.size)
         assertEquals(at("10:15"), result.nextChange)
+        assertEquals(at("10:11"), result.nextRefresh(at("10:10")))
     }
     @Test fun manyOneOffInactiveCoursesOnlyContributeToTheCollapsedCount() {
         val active = course()

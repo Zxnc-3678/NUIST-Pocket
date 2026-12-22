@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,7 +53,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -65,13 +65,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
 import cn.nuist.pocket.data.*
 import cn.nuist.pocket.data.Period
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -102,9 +102,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val preferences = remember { AppPreferences(this) }
-            val wallpapers = rememberWallpaperSession()
             var track by remember { mutableStateOf(preferences.studentTrack) }
             var appearanceRevision by remember { mutableIntStateOf(0) }
+            val wallpapers = rememberWallpaperSession()
             val accent = remember(appearanceRevision) { preferences.themeAccent }
             val themeMode = remember(appearanceRevision) { preferences.themeMode }
             val widgetAppearance = remember { WidgetAppearance(this) }
@@ -122,8 +122,6 @@ class MainActivity : ComponentActivity() {
                             SchoolCache(this, selected).markLoginRequired()
                             track = selected
                             getSystemService(android.app.NotificationManager::class.java).cancel(2100)
-                            TodayWidgetProvider.requestRefresh(this)
-                            lifecycleScope.launch(Dispatchers.IO) { refreshReminders(this@MainActivity) }
                         }
                     }
                 }
@@ -166,7 +164,7 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
     }
     val store = remember { PocketStore(context, track) }
     val cache = remember { SchoolCache(context, track) }
-    val wallpaper = wallpapers.images
+    val wallpaper = wallpapers.bitmap
     val wallpaperFade = remember(appearanceRevision) { preferences.wallpaperFade / 100f }
     val wallpaperScope = remember(appearanceRevision) { preferences.wallpaperScope }
     val wallpaperBlur = remember(appearanceRevision) { preferences.timetableWallpaperBlur }
@@ -191,35 +189,35 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
     var sessionGeneration by rememberSaveable { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
+        // The source effect below performs the initial refresh once local data is ready.
+        var resumed = false
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                TodayWidgetProvider.requestRefresh(context)
                 notificationRevision++
-                reminderScope.launch(Dispatchers.IO) { refreshReminders(context) }
+                if (resumed) {
+                    TodayWidgetProvider.requestRefresh(context)
+                    reminderScope.launch(Dispatchers.IO) { refreshReminders(context) }
+                }
+                resumed = true
             }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    val now by produceState(LocalDateTime.now(ChinaZone), lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) { value = LocalDateTime.now(ChinaZone); delay(30_000) }
-        }
+    val overrideStore = remember(track) { CourseOverrideStore(context, track) }
+    val startup by produceState<PocketStartup?>(null, track) {
+        value = withContext(Dispatchers.IO) { readStartup(store, cache, overrideStore) }
     }
-    val today = now.toLocalDate()
-    val defaultPeriods = remember { store.periods }
-    val demoCourses = remember(previewMode) { if (previewMode) store.demoCourses else emptyList() }
-    val rooms = remember(previewMode) { if (previewMode) store.demoRooms else ClassroomPage(emptyList(), 0, 1, 10) }
-    val demoExams = remember(previewMode) { if (previewMode) store.demoExams else emptyList() }
-    var live by remember { mutableStateOf(cache.load()) }
+    val initial = startup ?: return LoadingSchedule()
+    var live by remember { mutableStateOf(initial.school) }
     val api = remember { SchoolApi(SchoolConnection(track) { WebSettings.getDefaultUserAgent(context) }, track,
         { graduateFirstMonday(it, preferences.graduateMonday(it)) }, { store.periods }) }
     var schoolConnected by rememberSaveable { mutableStateOf(live != null && !cache.loginRequired) }
     var connectedTerm by rememberSaveable { mutableStateOf(live?.semester?.code) }
     var schoolBusy by remember { mutableStateOf(false) }
     var schoolMessage by remember { mutableStateOf<String?>(null) }
-    var imported by remember { mutableStateOf(store.savedCourses()) }
-    var firstMonday by remember { mutableStateOf(store.firstMonday()) }
+    var imported by remember { mutableStateOf(initial.imported) }
+    var firstMonday by remember { mutableStateOf(initial.monday) }
     var tab by rememberSaveable { mutableIntStateOf(preferences.homeTab.index) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var settingsStartPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
@@ -244,7 +242,7 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
     var showTodos by rememberSaveable { mutableStateOf(false) }
     var openPendingTodos by rememberSaveable { mutableStateOf(false) }
     var todoOpenRevision by rememberSaveable { mutableIntStateOf(0) }
-    var todoDate by rememberSaveable { mutableStateOf(today.toString()) }
+    var todoDate by rememberSaveable { mutableStateOf(LocalDate.now(ChinaZone).toString()) }
     var todoEditorEntry by rememberSaveable { mutableStateOf<String?>(null) }
     fun openTodos(date: LocalDate, editor: String? = null) {
         todoDate = date.toString()
@@ -290,7 +288,7 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
         if (launchRequest != null && navigation.consume(launchRequest)) {
             tab = track.visibleTab(launchRequest.tab); showSettings = false; widgetDateRequest = launchRequest.date
             if (launchRequest.todos) {
-                todoDate = launchRequest.date ?: today.toString(); openPendingTodos = true
+                todoDate = launchRequest.date ?: LocalDate.now(ChinaZone).toString(); openPendingTodos = true
                 todoEditorEntry = null; todoOpenRevision++; showTodos = true
             } else showTodos = false
             if (tab == 0) todayFocusGeneration++
@@ -313,7 +311,7 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
             val restoring = !schoolConnected
             var succeeded = false
             try {
-                val data = api.sync()
+                val data = withContext(Dispatchers.IO) { api.sync() }
                 withContext(Dispatchers.IO) { cache.save(data) }
                 live = data
                 schoolConnected = true
@@ -333,10 +331,12 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
     val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && StudentTrack.read(result.data?.getStringExtra("studentTrack")) == track) {
             connectedTerm = result.data?.getStringExtra("semester")
+            schoolSnapshots.markVerified(track)
             schoolConnected = true; syncSchool()
         }
     }
-    fun startSchoolLogin() {
+    var confirmLogin by rememberSaveable { mutableStateOf(false) }
+    fun launchFreshLogin() {
         // An explicit login starts a new school-data session; never display a previous account's cache in it.
         preferences.newClassScheduleSession()
         cache.clear(); live = null; schoolConnected = false
@@ -345,6 +345,25 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
         showSettings = false
         loginLauncher.launch(Intent(context, SchoolLoginActivity::class.java).putExtra("studentTrack", track.name))
     }
+    fun startSchoolLogin() {
+        if (schoolBusy || importing) return
+        scope.launch {
+            schoolBusy = true
+            val warn = try {
+                live != null || imported != null || schoolConnected || withContext(Dispatchers.IO) {
+                    overrideStore.hasSavedOverrides() || preferences.hasSuspendedDates(track)
+                }
+            } finally { schoolBusy = false }
+            if (warn) confirmLogin = true else launchFreshLogin()
+        }
+    }
+    if (confirmLogin) AlertDialog(onDismissRequest = { confirmLogin = false },
+        title = { Text("重新登录并清除本地调整？") },
+        text = { Text("继续将立即清除当前培养类型的学校课表、考试、教室缓存，以及各学期的手动课程、调课、停课、简称和配色。即使取消登录也无法恢复。导入课表与待办会保留。只想更新同一账号的数据，请返回使用同步功能。") },
+        confirmButton = { TextButton(onClick = { confirmLogin = false; launchFreshLogin() }) {
+            Text("清除并登录", color = MaterialTheme.colorScheme.error)
+        } },
+        dismissButton = { TextButton(onClick = { confirmLogin = false }) { Text("返回") } })
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             importing = true
@@ -366,18 +385,47 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
             } finally { importing = false }
         }
     }
-    val periods = live?.periods ?: defaultPeriods
-    val exams = live?.exams ?: demoExams
+    val demoData by produceState<DemoData?>(null, previewMode) {
+        if (previewMode && value == null) value = withContext(Dispatchers.IO) {
+            DemoData(store.demoCourses, store.demoRooms, store.demoExams)
+        }
+    }
+    if (previewMode && demoData == null) return LoadingSchedule()
+    val rooms = demoData?.rooms.takeIf { previewMode } ?: ClassroomPage(emptyList(), 0, 1, 10)
+    val periods = live?.periods ?: initial.periods
+    val exams = live?.exams ?: demoData?.exams.takeIf { previewMode }.orEmpty()
     val semester = remember(live, imported, firstMonday) {
         live?.semester ?: Semester(imported?.firstOrNull()?.semester ?: DEFAULT_LOCAL_SEMESTER, firstMonday)
     }
-    val overrideStore = remember(track) { CourseOverrideStore(context, track) }
-    var rules by remember(track, semester.code, sessionGeneration) { mutableStateOf(overrideStore.load(semester.code)) }
+    val initialSource = remember { semester.code to sessionGeneration }
+    var adjustments by remember(semester.code, sessionGeneration) {
+        mutableStateOf(if (initialSource.first == semester.code && initialSource.second == sessionGeneration) initial.adjustments else null)
+    }
+    var saveError by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var retryRevision by remember(semester.code, sessionGeneration) { mutableIntStateOf(0) }
+    fun retryAdjustments() {
+        adjustments = null
+        retryRevision++
+    }
+    LaunchedEffect(semester.code, sessionGeneration, retryRevision) {
+        if (adjustments == null) {
+            adjustments = withContext(Dispatchers.IO) { overrideStore.loadResult(semester.code) }
+            if (retryRevision > 0 && adjustments?.isSuccess == true) {
+                TodayWidgetProvider.requestRefresh(context)
+                withContext(Dispatchers.IO) { refreshReminders(context) }
+            }
+        }
+    }
+    val loaded = adjustments ?: return LoadingSchedule()
+    val rules = loaded.getOrDefault(CourseOverrides())
     val rawCourses = live?.courses ?: imported.orEmpty()
     val ownCourses = remember(rawCourses, rules, semester.code) { applyCourseOverrides(rawCourses, semester.code, rules) }
     val hasOwnSchedule = live != null || imported != null || rules.customCourses.isNotEmpty()
     val demo = !hasOwnSchedule && previewMode
-    val courses = if (demo) demoCourses else ownCourses
+    val courses = if (demo) demoData!!.courses else ownCourses
+    val now = rememberScheduleClock(ChinaZone, lifecycle, periods, courses, exams)
+    val today = now.toLocalDate()
     val lastWeek = remember(rawCourses, courses, rules.sessions) {
         maxOf(teachingWeekLimit(rawCourses), teachingWeekLimit(courses),
             rules.sessions.keys.maxOfOrNull { it.week } ?: 0)
@@ -395,37 +443,66 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
         suspendedDates = preferences.suspendedDates(track, semester.code)
         refreshLocalSchedule()
     }
-    val courseEdits = CourseEdits(rules, rawNames, ownCourses, lastWeek) { change ->
-        try {
-            rules = overrideStore.update(semester.code, change)
-            refreshLocalSchedule()
-            true
-        } catch (_: java.io.IOException) {
-            scope.launch { snackbar.showSnackbar("课程调整未保存，请重试。") }
-            false
+    var readOnly by remember(semester.code, sessionGeneration) { mutableStateOf(false) }
+    if (loaded.isFailure && !readOnly) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.Center) {
+                Text("课程调整未能读取", style = MaterialTheme.typography.titleLarge)
+                Text("原文件已保留。可以只读查看原课表，重新读取成功前暂停课程提醒。", Modifier.padding(vertical = 12.dp))
+                Button(onClick = ::retryAdjustments) { Text("重新读取") }
+                TextButton(onClick = { readOnly = true }) { Text("暂时查看原课表") }
+            }
+        }
+        return
+    }
+    if (saveError) AlertDialog(onDismissRequest = { saveError = false },
+        title = { Text("课程调整未保存") }, text = { Text("原文件已保留，请检查存储空间后重试。") },
+        confirmButton = { TextButton(onClick = { saveError = false }) { Text("知道了") } })
+    val courseEdits = if (readOnly) null else CourseEdits(rules, rawNames, ownCourses, lastWeek) { change, onSaved ->
+        if (!saving) {
+            saving = true
+            val token = schoolSnapshots.captureSession { preferences.studentTrack }
+            scope.launch {
+                try {
+                    val updated = withContext(Dispatchers.IO) {
+                        schoolSnapshots.withSession(token, { preferences.studentTrack }) {
+                            overrideStore.update(semester.code, change)
+                        }
+                    }
+                    if (updated != null) {
+                        adjustments = Result.success(updated)
+                        refreshLocalSchedule()
+                        onSaved()
+                    }
+                } catch (error: CancellationException) { throw error }
+                catch (_: Exception) { saveError = true }
+                finally { saving = false }
+            }
         }
     }
     val schoolNotice = live?.let { "${if (!schoolConnected) "学校连接待验证 · " else ""}学校缓存 · 更新于 ${formatSchoolTime(it.fetchedAt)}" }
     val roomSemester = live?.semester ?: AcademicCalendar.semester(connectedTerm) ?: semester
+    val roomQueries = if (track.supportsRooms) key(sessionGeneration, roomSemester) {
+        val roomScope = rememberCoroutineScope()
+        remember { RoomQueries(roomScope, api, cache.roomQueries, preferences) }
+    } else null
 
     val immersive = globalWallpaper && wallpaper != null
-    val globalViewport = remember { GlassViewport() }
-    val dark = LocalPocketDark.current
     val canvasColor = Canvas
     val surfaceColor = MaterialTheme.colorScheme.surface
-    val wallpaperPlacement = remember(globalViewport) { Modifier.onPlaced { globalViewport.coordinates = it } }
-    val topScrim = remember(dark, surfaceColor) {
-        Brush.verticalGradient(listOf(if (dark) Color.Black.copy(alpha = 0.62f) else surfaceColor.copy(alpha = 0.78f),
-            Color.Transparent))
+    val topScrim = remember(surfaceColor) {
+        Brush.verticalGradient(
+            0f to surfaceColor.copy(alpha = 0.96f),
+            0.54f to surfaceColor.copy(alpha = 0.86f),
+            1f to surfaceColor.copy(alpha = 0f),
+        )
     }
-    val bottomScrim = remember(dark, surfaceColor) {
-        Brush.verticalGradient(listOf(Color.Transparent,
-            if (dark) Color.Black.copy(alpha = 0.72f) else surfaceColor.copy(alpha = 0.85f)))
-    }
-    val bodyScrim = remember(dark, canvasColor, wallpaperFade) {
-        val strength = (wallpaperFade / 0.45f).coerceAtMost(1f)
-        val shade = canvasColor.copy(alpha = (if (dark) 0.20f else 0.13f) * strength)
-        Brush.verticalGradient(0f to Color.Transparent, 0.15f to shade, 0.92f to shade, 1f to Color.Transparent)
+    val bottomScrim = remember(surfaceColor) {
+        Brush.verticalGradient(
+            0f to surfaceColor.copy(alpha = 0.76f),
+            0.38f to surfaceColor.copy(alpha = 0.90f),
+            1f to surfaceColor.copy(alpha = 0.97f),
+        )
     }
     val window = LocalActivity.current?.window
     DisposableEffect(window, immersive) {
@@ -437,12 +514,9 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
     }
     Box(Modifier.fillMaxSize().background(canvasColor)) {
       if (immersive) {
-        TimetableWallpaper(wallpaper?.original, wallpaperFade, wallpaperBlur, wallpaperPlacement)
+        TimetableWallpaper(wallpaper, wallpaperFade, wallpaperBlur)
         val statusHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val navigationInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        Box(Modifier.matchParentSize().padding(top = statusHeight + 52.dp, bottom = navigationInset + 80.dp)
-            .background(bodyScrim))
-        Box(Modifier.fillMaxWidth().height(statusHeight + 92.dp).background(topScrim))
+        Box(Modifier.fillMaxWidth().height(statusHeight + 116.dp).background(topScrim))
       }
       CompositionLocalProvider(LocalPocketImmersive provides immersive) {
       Scaffold(
@@ -459,7 +533,7 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
                     NavigationBarItem(selected = tab == index, onClick = { tab = index },
                         icon = { PocketNavigationIcon(icon, title, tab == index) }, label = { Text(title) },
                         colors = NavigationBarItemDefaults.colors(indicatorColor = Color.Transparent, selectedIconColor = Blue,
-                            selectedTextColor = if (immersive) Ink else Blue,
+                            selectedTextColor = Blue,
                             unselectedIconColor = if (immersive) Ink else Muted,
                             unselectedTextColor = if (immersive) Ink else Muted))
                 }
@@ -471,7 +545,7 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
             key(sessionGeneration) {
               val tabStates = rememberSaveableStateHolder()
               AnimatedContent(targetState = tab, modifier = Modifier.fillMaxSize(), transitionSpec = {
-                  fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                  (fadeIn(tween(155)) togetherWith fadeOut(tween(95))).using(null)
               }, label = "主页面切换") { displayedTab ->
               tabStates.SaveableStateProvider(displayedTab) {
                 when (displayedTab) {
@@ -484,11 +558,12 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
                         ScheduleScreen(courses, periods, semester, now, demo, schoolNotice,
                             widgetDateRequest?.let(LocalDate::parse), todos, todoError, ::openSettings, !schoolBusy && !importing,
                             suspendedDates, ::setDaySuspended, scheduleMulticolor, if (demo) null else courseEdits,
-                            todoBusy, todoActions.toggle, onEditTodo = { openTodos(it.date, it.id) }, onTodos = ::openTodos)
+                            todoBusy, todoActions.toggle, onEditTodo = { openTodos(it.date, it.id) }, onTodos = ::openTodos,
+                            exams = if (demo || live != null) exams else emptyList())
                     }
-                    1 -> if (track.supportsRooms) RoomsScreen(rooms, periods, roomSemester, api,
-                        schoolConnected && AcademicCalendar.semester(connectedTerm) != null, today, previewMode,
-                        onLogin = { if (live != null) syncSchool() else startSchoolLogin() }, onSessionExpired = { schoolConnected = false; cache.markLoginRequired(); sessionGeneration++ },
+                    1 -> if (roomQueries != null) RoomsScreen(rooms, periods, roomSemester, roomQueries,
+                        schoolConnected && AcademicCalendar.semester(connectedTerm) != null, now, previewMode,
+                        onLogin = { if (live != null) syncSchool() else startSchoolLogin() }, onSessionExpired = { schoolConnected = false; cache.markLoginRequired() },
                         onSettings = ::openSettings, settingsEnabled = !schoolBusy && !importing)
                     2 -> if (live == null && !previewMode) {
                         FirstUseScreen(schoolConnected, busy = schoolBusy || importing, onConnect = { if (schoolConnected) syncSchool() else startSchoolLogin() },
@@ -497,13 +572,13 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
                     3 -> if (!hasOwnSchedule && !previewMode) {
                         FirstUseScreen(schoolConnected, busy = schoolBusy || importing, onConnect = { if (schoolConnected) syncSchool() else startSchoolLogin() },
                             onPreview = { previewMode = true; sessionGeneration++ }, pageTitle = "课程表", onSettings = ::openSettings, onSwitchTrack = ::openSchoolAccount, settingsEnabled = !schoolBusy && !importing,
-                            onAddCourse = {
+                            onAddCourse = if (readOnly) null else ({
                                 val date = if (semester.weekOn(today) in 1..lastWeek) today else semester.firstMonday
                                 initialCourseSheet = newCourseSheet(date, 1, periods)
-                            })
+                            }))
                     } else TimetableScreen(courses, periods, semester, today, demo, preferences, ::openSettings, !schoolBusy && !importing,
                         wallpaper, wallpaperFade, suspendedDates, appearanceRevision = appearanceRevision, opacity = timetableOpacity,
-                        edits = if (demo) null else courseEdits, immersiveViewport = if (immersive) globalViewport else null)
+                        edits = if (demo) null else courseEdits, immersive = immersive)
                 }
               }
               }
@@ -573,6 +648,13 @@ private fun PocketApp(navigation: PocketNavigation, preferences: AppPreferences,
             reminder = { reminderScope.launch(Dispatchers.IO) { refreshReminders(context) } },
             appearance = onAppearanceChange,
         ), notificationRevision, wallpapers, timetableOpacity, today, settingsStartPage, onTrackChange)
+    LaunchedEffect(readOnly) {
+        if (readOnly && snackbar.showSnackbar("课程调整只读，提醒已暂停", "重新读取",
+                duration = SnackbarDuration.Indefinite) == SnackbarResult.ActionPerformed) {
+            readOnly = false
+            retryAdjustments()
+        }
+    }
     if (releasePending && !showSettings && !showTodos && !schoolBusy && !importing && importError == null) {
         ReleaseHighlights {
             preferences.seenReleaseVersion = BuildConfig.VERSION_CODE
@@ -695,46 +777,47 @@ private fun ScheduleScreen(courses: List<CourseSlot>, periods: List<Period>, sem
                            suspendedDates: Set<LocalDate>, onSuspend: (LocalDate, Boolean) -> Unit,
                            multicolor: Boolean, courseEdits: CourseEdits?, todoBusy: Boolean,
                            onToggleTodo: (TodoItem) -> Unit, onEditTodo: (TodoItem) -> Unit,
-                           onTodos: (LocalDate, String?) -> Unit) {
+                           onTodos: (LocalDate, String?) -> Unit, exams: List<Exam>) {
     val today = now.toLocalDate()
     val dayIndicatorHeight = with(LocalDensity.current) { 18.sp.toDp() }
     val maxWeek = courseEdits?.lastWeek ?: teachingWeekLimit(courses)
-    var week by rememberSaveable(semester.code, semester.firstMonday.toString()) {
-        mutableIntStateOf(semester.weekOn(focusDate ?: today).coerceIn(1, maxWeek))
+    var dateText by rememberSaveable(semester.code, semester.firstMonday.toString()) {
+        val initialDate = focusDate ?: if (demo) {
+            semester.dateOf(semester.weekOn(today).coerceIn(1, maxWeek), today.dayOfWeek.value)
+        } else today
+        mutableStateOf(initialDate.toString())
     }
-    var selectedDay by rememberSaveable { mutableIntStateOf((focusDate ?: today).dayOfWeek.value) }
+    val date = LocalDate.parse(dateText)
+    val week = semester.weekOn(date)
+    val teachingWeek = week in 1..maxWeek
+    val selectedDay = date.dayOfWeek.value
+    val monday = date.minusDays((selectedDay - 1).toLong())
+    fun selectDate(selected: LocalDate) { dateText = selected.toString() }
     var previousToday by rememberSaveable(semester.code) { mutableStateOf(today.toString()) }
     LaunchedEffect(today) {
-        val selectedDate = semester.dateOf(week, selectedDay)
-        val nextDate = followToday(selectedDate, LocalDate.parse(previousToday), today)
-        if (nextDate != selectedDate && semester.weekOn(nextDate) in 1..maxWeek) {
-            week = semester.weekOn(nextDate); selectedDay = nextDate.dayOfWeek.value
-        }
+        selectDate(followToday(date, LocalDate.parse(previousToday), today))
         previousToday = today.toString()
     }
     var courseSheet by remember(semester.code) { mutableStateOf<CourseSheetPage?>(null) }
     val overview = remember(courses) { overviewCourses(courses) }
-    val active = remember(overview, week) { overview.filter { week in it.weeks } }
-    val date = semester.dateOf(week, selectedDay)
+    val active = remember(overview, week, teachingWeek) { if (teachingWeek) overview.filter { week in it.weeks } else emptyList() }
     var previousDate by remember { mutableStateOf(date) }
     val (direction, dateProgress) = remember(date) {
         val change = date.compareTo(previousDate).coerceIn(-1, 1)
         change to Animatable(if (change == 0) 1f else 0f)
     }
     LaunchedEffect(date) {
-        previousDate = date
-        dateProgress.animateTo(1f, tween(200))
+        if (direction != 0) {
+            previousDate = date
+            dateProgress.animateTo(1f, tween(190))
+        }
     }
     val dayMotion = Modifier.graphicsLayer {
         val progress = dateProgress.value
-        translationX = direction * 18.dp.toPx() * (1f - progress)
-        alpha = progress
+        translationX = direction * 12.dp.toPx() * (1f - progress)
+        alpha = 0.45f + 0.55f * progress
     }
     val immersive = LocalPocketImmersive.current
-    val statusBadge = if (immersive) {
-        val fill = MaterialTheme.colorScheme.surface.copy(alpha = if (LocalPocketDark.current) 0.62f else 0.66f)
-        Modifier.background(fill, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp)
-    } else Modifier
     val dayCourses = remember(active, selectedDay, date, suspendedDates) {
         if (date in suspendedDates) emptyList() else active.filter { it.weekday == selectedDay }.sortedBy { it.firstPeriod }
     }
@@ -743,10 +826,17 @@ private fun ScheduleScreen(courses: List<CourseSlot>, periods: List<Period>, sem
         dayCourses.count { courseHasEndedToday(it, periods, date, now) }
     }
     val dayTodos = remember(todos, date) { todos.orEmpty().filter { it.date == date }.sortedWith(todoOrder) }
-    val timeline = remember(dayCourses, dayTodos, periods) {
-        val entries: List<DayTimelineEntry> = dayCourses.mapIndexed { index, slot -> DayTimelineEntry.Course(slot, index, slot.times(periods).first) } +
-            dayTodos.filter { it.time != null }.map { DayTimelineEntry.Task(it) }
-        entries.sortedBy { it.time ?: LocalTime.MAX }
+    val examsByDay = remember(exams) { exams.groupBy { it.date } }
+    val dayExams = examsByDay[date].orEmpty()
+    val pendingExams = remember(dayExams) { dayExams.filter { it.start == null } }
+    val upcoming = remember(exams, today) { tomorrowExam(exams, today) }
+    var examDetails by remember(exams, date) { mutableStateOf<ExamSelection?>(null) }
+    val markedDates = remember(active, monday, suspendedDates, todos) {
+        active.mapNotNull { slot -> slot.weekday?.let { monday.plusDays(it - 1L) } }.toSet() - suspendedDates +
+            todos.orEmpty().filterNot { it.completed }.map { it.date }
+    }
+    val timeline = remember(dayCourses, dayTodos, dayExams, periods) {
+        dayTimeline(dayCourses, dayTodos, dayExams, periods)
     }
     var choosingWeek by rememberSaveable { mutableStateOf(false) }
     var showDayActions by remember(date) { mutableStateOf(false) }
@@ -760,38 +850,48 @@ private fun ScheduleScreen(courses: List<CourseSlot>, periods: List<Period>, sem
             PocketCard(shape = PocketShapes.Hero) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(enabled = week > 1, onClick = { week-- }) {
+                        IconButton(onClick = { selectDate(date.minusWeeks(1)) }) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "上一周", Modifier.size(18.dp))
                         }
-                        TeachingWeekHeading(week,
-                            "${semester.dateOf(week, 1).format(ShortDate)} — ${semester.dateOf(week, 7).format(ShortDate)}",
-                            Modifier.weight(1f), onClick = { choosingWeek = true })
-                        IconButton(enabled = week < maxWeek, onClick = { week++ }) {
+                        val range = "${monday.format(ShortDate)} — ${monday.plusDays(6).format(ShortDate)}"
+                        if (teachingWeek) {
+                            TeachingWeekHeading(week, range, Modifier.weight(1f), onClick = { choosingWeek = true })
+                        } else TextButton(modifier = Modifier.weight(1f), onClick = { choosingWeek = true }) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("非教学周", color = Ink, fontWeight = FontWeight.SemiBold)
+                                Text(range, fontSize = 13.sp, color = Muted, style = tabularTextStyle())
+                            }
+                        }
+                        IconButton(onClick = { selectDate(date.plusWeeks(1)) }) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowForward, "下一周", Modifier.size(18.dp))
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         (1..7).forEach { day ->
-                            val d = semester.dateOf(week, day)
+                            val d = monday.plusDays((day - 1).toLong())
                             val chosen = selectedDay == day
-                            val dayColor by animateColorAsState(if (chosen) Blue else Color.Transparent, animationSpec = tween(170), label = "日期选择")
+                            val hasExam = d in examsByDay
+                            val dayColor = animateColorAsState(if (chosen) Blue else Blue.copy(alpha = 0f), animationSpec = tween(170), label = "日期选择")
                             val selectionScale = animateFloatAsState(if (chosen) 1f else 0.965f, tween(170), label = "选中日期缩放")
                             val press = rememberPocketPress()
-                            Surface(onClick = { selectedDay = day }, color = dayColor,
+                            Surface(onClick = { selectDate(d) }, color = Color.Transparent,
                                 shape = PocketShapes.Control, interactionSource = press.interaction,
                                 modifier = press.modifier(Modifier.weight(1f)).graphicsLayer {
                                     scaleX = selectionScale.value
                                     scaleY = selectionScale.value
                                 }) {
-                                Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(DayNames[day - 1], fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (chosen) MaterialTheme.colorScheme.onPrimary else Muted)
+                                Column(Modifier.fillMaxWidth().drawBehind { drawRect(dayColor.value) }.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(if (d == today && hasExam) "今天" else DayNames[day - 1], fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (chosen) MaterialTheme.colorScheme.onPrimary else Muted)
                                     Text(d.dayOfMonth.toString(), fontSize = 18.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium,
                                         color = if (chosen) MaterialTheme.colorScheme.onPrimary else Ink, style = tabularTextStyle())
                                     val indicatorColor = if (chosen) MaterialTheme.colorScheme.onPrimary else Blue
                                     Box(Modifier.height(dayIndicatorHeight), contentAlignment = Alignment.Center) {
-                                        if (d == today) {
+                                        if (hasExam) {
+                                            Text("考", fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold,
+                                                color = if (chosen) indicatorColor else MaterialTheme.colorScheme.tertiary)
+                                        } else if (d == today) {
                                             Text("今天", fontSize = 10.sp, lineHeight = 14.sp, color = indicatorColor)
-                                        } else if ((d !in suspendedDates && active.any { it.weekday == day }) || todos.orEmpty().any { it.date == d && !it.completed }) {
+                                        } else if (d in markedDates) {
                                             Box(Modifier.size(4.dp).background(indicatorColor, CircleShape))
                                         }
                                     }
@@ -799,21 +899,28 @@ private fun ScheduleScreen(courses: List<CourseSlot>, periods: List<Period>, sem
                             }
                         }
                     }
-                    val currentWeek = semester.weekOn(today)
-                    if (date != today && currentWeek in 1..maxWeek) TextButton(onClick = { week = currentWeek; selectedDay = today.dayOfWeek.value },
+                    if (date != today) TextButton(onClick = { selectDate(today) },
                         modifier = Modifier.align(Alignment.End)) { Text("回到今天", fontSize = 12.sp) }
                 }
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().then(dayMotion)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().then(dayMotion).scheduleHeading()) {
                 Text("${date.format(ShortDate)} · 星期${DayNames[selectedDay - 1]}", fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f), fontSize = 17.sp, lineHeight = 24.sp, style = tabularTextStyle())
-                Text(if (date in suspendedDates) "已停课" else if (dayCourses.isNotEmpty() && finishedCount == dayCourses.size) "已上完"
-                    else if (finishedCount > 0) "剩余${dayCourses.size - finishedCount}门" else "${dayCourses.size} 门课程",
-                    modifier = statusBadge, color = if (date in suspendedDates) Blue else if (immersive) Ink else Muted,
+                val courseStatus = when {
+                    date in suspendedDates -> "已停课"
+                    dayCourses.isEmpty() && dayExams.isNotEmpty() -> ""
+                    dayCourses.isNotEmpty() && finishedCount == dayCourses.size -> "已上完"
+                    finishedCount > 0 -> "剩余${dayCourses.size - finishedCount}门"
+                    else -> "${dayCourses.size} 门课程"
+                }
+                val dayStatus = if (dayExams.isEmpty()) courseStatus else
+                    listOf(courseStatus, "${dayExams.size} 场考试").filter { it.isNotEmpty() }.joinToString(" · ")
+                Text(dayStatus,
+                    color = if (date in suspendedDates) Blue else if (immersive) Ink else Muted,
                     fontSize = 12.sp, fontWeight = if (immersive) FontWeight.Medium else null, style = tabularTextStyle())
-                if (!demo) Box {
+                if (courseEdits != null && teachingWeek) Box {
                     IconButton(onClick = { showDayActions = true }) {
                         Icon(Icons.Outlined.MoreVert, "当天操作", tint = if (immersive) Ink else Muted)
                     }
@@ -833,11 +940,22 @@ private fun ScheduleScreen(courses: List<CourseSlot>, periods: List<Period>, sem
             AllDayTodos(dayTodos.filter { it.time == null }, todoBusy, todoError, todos != null, onToggleTodo, onEditTodo,
                 onAdd = { onTodos(date, "") }, onOpen = { onTodos(date, null) }, modifier = dayMotion)
         }
-        if (timeline.isEmpty() && date !in suspendedDates) item {
+        if (date == today && upcoming != null) item(key = "upcoming-exam") {
+            ExamCard(upcoming, now, dayMotion, heading = "明日考试") {
+                examDetails = ExamSelection(upcoming)
+            }
+        }
+        itemsIndexed(pendingExams, key = { i, exam -> "pending:$i:${exam.id}" }) { _, exam ->
+            ExamCard(exam, now, dayMotion, heading = "考试 · 开始时间待定") { examDetails = ExamSelection(exam) }
+        }
+        if (timeline.isEmpty() && pendingExams.isEmpty() && date !in suspendedDates) item {
             Box(dayMotion) { EmptyCard("这一天没有定时安排", "可以添加待办，或切换到其他日期。", Icons.Outlined.CheckCircle) }
         }
-        items(timeline, key = { it.key }, contentType = { if (it is DayTimelineEntry.Course) "course" else "timed-todo" }) { row ->
+        items(timeline, key = { it.key }, contentType = { it.javaClass }) { row ->
             when (row) {
+                is DayTimelineEntry.Examination -> ExamCard(row.exam, now, dayMotion, timeline = true, conflicts = row.conflicts) {
+                    examDetails = ExamSelection(row.exam, row.conflicts)
+                }
                 is DayTimelineEntry.Course -> DayCourseCard(row.slot, periods,
                     finished = courseHasEndedToday(row.slot, periods, date, now), multicolor = multicolor, modifier = dayMotion) {
                     courseSheet = CourseSheetPage.Details(listOf(OverviewCourseGroup(listOf(row.slot))), week)
@@ -853,14 +971,15 @@ private fun ScheduleScreen(courses: List<CourseSlot>, periods: List<Period>, sem
                 }
             }
         }
-        item(key = "week-overview", contentType = "week-overview") {
+        if (teachingWeek) item(key = "week-overview", contentType = "week-overview") {
             WeekOverview(overview, week, semester, suspendedDates,
                 onSelect = { courseSheet = CourseSheetPage.Details(listOf(it), week) })
         }
         }
     }
-    if (choosingWeek) TeachingWeekPicker(week, maxWeek, semester, today,
-        onSelect = { week = it; choosingWeek = false }, onDismiss = { choosingWeek = false })
+    examDetails?.let { ExamDetails(it) { examDetails = null } }
+    if (choosingWeek) TeachingWeekPicker(week.coerceIn(1, maxWeek), maxWeek, semester, today,
+        onSelect = { selectDate(semester.dateOf(it, selectedDay)); choosingWeek = false }, onDismiss = { choosingWeek = false })
     CourseSheets(courseSheet, { courseSheet = it }, courseEdits, semester, periods, today, week)
 }
 
@@ -870,7 +989,7 @@ private fun DayCourseCard(course: CourseSlot, periods: List<Period>, finished: B
     val times = remember(course, periods) { course.times(periods) }
     val accent = if (multicolor) courseAccentColor(course.code, course.name, LocalPocketDark.current, course.customColorHex) else Blue
     PocketCard(onClick = onClick, modifier = modifier) {
-        Row(Modifier.fillMaxWidth().alpha(if (finished) 0.50f else 1f).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().alpha(if (!finished) 1f else if (LocalPocketImmersive.current) 0.77f else 0.50f).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.width(62.dp)) {
                 Text(times.first?.toString() ?: "待定", color = Blue, fontWeight = FontWeight.Bold, fontSize = 17.sp, style = tabularTextStyle())
                 Text(times.second?.toString() ?: "待定", color = Muted, fontSize = 12.sp, style = tabularTextStyle())
@@ -894,13 +1013,20 @@ private fun DayCourseCard(course: CourseSlot, periods: List<Period>, finished: B
 }
 
 @Composable
+private fun Modifier.scheduleHeading(): Modifier {
+    if (!LocalPocketImmersive.current) return this
+    return background(MaterialTheme.colorScheme.surface.copy(alpha = 0.86f), PocketShapes.Control)
+        .heightIn(min = 44.dp).padding(start = 14.dp, end = 8.dp)
+}
+
+@Composable
 private fun WeekOverview(courses: List<CourseSlot>, week: Int, semester: Semester, suspendedDates: Set<LocalDate>, onSelect: (OverviewCourseGroup) -> Unit) {
     var showInactive by rememberSaveable { mutableStateOf(true) }
     var inactiveDay by rememberSaveable { mutableStateOf<Int?>(null) }
     val groups = remember(courses) { overviewGroups(courses) }
     val byDay = remember(groups, week) { (1..7).associateWith { overviewDay(groups, week, it) } }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().scheduleHeading(), verticalAlignment = Alignment.CenterVertically) {
             Text("一周总览", Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.Medium)
             Text("非本周", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(end = 6.dp))
             Switch(checked = showInactive, onCheckedChange = { showInactive = it })
@@ -953,26 +1079,77 @@ private fun WeekOverview(courses: List<CourseSlot>, week: Int, semester: Semeste
     }
 }
 
+private class RoomQueries(
+    private val scope: CoroutineScope, private val api: SchoolApi,
+    private val cache: RoomQueryCache, private val preferences: AppPreferences,
+) {
+    var history by mutableStateOf<List<CachedRoomQuery>?>(null)
+        private set
+    var querying by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<Pair<RoomQueryKey, String>?>(null)
+        private set
+
+    suspend fun load() {
+        if (history == null) history = withContext(Dispatchers.IO) { cache.load(Instant.now()) }
+    }
+
+    fun refresh(key: RoomQueryKey, onSessionExpired: () -> Unit) {
+        if (querying) return
+        val token = schoolSnapshots.captureSession { preferences.studentTrack }
+        querying = true
+        error = null
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    val result = api.rooms(key.semester, key.date, key.building)
+                    val snapshot = CachedRoomQuery(key, result, Instant.now())
+                    ensureActive()
+                    schoolSnapshots.withSession(token, { preferences.studentTrack }) { cache.save(snapshot) }
+                }
+                if (updated != null) history = updated
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                if (failure is SchoolLoginRequired) {
+                    val expiryPublished = schoolSnapshots.withSession(token, { preferences.studentTrack }, requireUnchangedVerification = true) {
+                        onSessionExpired()
+                    }
+                    error = key to if (expiryPublished != null) schoolErrorText(failure) else "学校连接已更新，请重新查询"
+                } else error = key to schoolErrorText(failure)
+            } finally {
+                querying = false
+            }
+        }
+    }
+}
+
 @Composable
 private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Semester,
-                        api: SchoolApi, canQuery: Boolean, today: LocalDate, previewMode: Boolean,
+                        queries: RoomQueries, canQuery: Boolean, now: LocalDateTime, previewMode: Boolean,
                         onLogin: () -> Unit, onSessionExpired: () -> Unit, onSettings: () -> Unit, settingsEnabled: Boolean) {
     val dark = LocalPocketDark.current
-    val scope = rememberCoroutineScope()
+    val today = now.toLocalDate()
+    val instant = now.atZone(ChinaZone).toInstant()
+    LaunchedEffect(queries) { queries.load() }
+    val history = queries.history
+    if (history == null) {
+        Column(Modifier.fillMaxSize()) {
+            PageHeading("教室", "读取查询记录", "正在读取本机教室查询记录", onSettings, settingsEnabled)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        return
+    }
     val snapshotDate = LocalDate.of(2026, 10, 22)
-    var dateText by rememberSaveable { mutableStateOf(if (canQuery || !previewMode) today.toString() else snapshotDate.toString()) }
+    val demo = previewMode && !canQuery
+    val recent = history.firstOrNull { it.key.semester == semester && it.isRetained(instant) && !demo }
+    var dateText by rememberSaveable { mutableStateOf((recent?.key?.date ?: if (demo) snapshotDate else today).toString()) }
     var selectingDate by rememberSaveable { mutableStateOf(false) }
     var previousToday by rememberSaveable { mutableStateOf(today.toString()) }
-    var buildingName by rememberSaveable { mutableStateOf(StudyBuilding.MINGDE.name) }
+    var buildingName by rememberSaveable { mutableStateOf((recent?.key?.building ?: StudyBuilding.MINGDE).name) }
     val building = StudyBuilding.valueOf(buildingName)
-    var queryResult by remember { mutableStateOf<RoomQueryResult?>(null) }
-    var queryError by remember { mutableStateOf<String?>(null) }
-    var querying by remember { mutableStateOf(false) }
-    LaunchedEffect(canQuery) {
-        queryResult = null
-        queryError = null
-        if (canQuery) dateText = today.toString()
-    }
+    var dateError by remember { mutableStateOf(false) }
+    val querying = queries.querying
     LaunchedEffect(today) {
         if (canQuery) dateText = followToday(LocalDate.parse(dateText), LocalDate.parse(previousToday), today).toString()
         previousToday = today.toString()
@@ -982,8 +1159,13 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
     var noMarkOnly by rememberSaveable { mutableStateOf(true) }
     var search by rememberSaveable { mutableStateOf("") }
     val selectedDate = LocalDate.parse(dateText)
-    val hasSnapshot = previewMode && !canQuery && selectedDate == snapshotDate && building == StudyBuilding.MINGDE
-    val matchingResult = queryResult?.takeIf { it.date == selectedDate && it.building == building }
+    val queryKey = RoomQueryKey(semester, selectedDate, building)
+    val hasSnapshot = demo && selectedDate == snapshotDate && building == StudyBuilding.MINGDE
+    val cached = history.firstOrNull { it.key == queryKey && it.isRetained(instant) && !demo }
+    val matchingResult = cached?.result
+    val cacheLabel = cached?.let { if (it.isFresh(instant)) "本机缓存" else "较早缓存" }
+    val queryError = if (dateError) "请选择当前学期范围内的日期"
+        else queries.error?.takeIf { it.first == queryKey }?.second
     val displayedRooms = matchingResult?.rooms ?: if (hasSnapshot) page.rows else emptyList()
     val filtered = remember(displayedRooms, search, noMarkOnly, first, last) {
         displayedRooms.filter {
@@ -992,16 +1174,16 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
     }
     Column(Modifier.fillMaxSize()) {
             PageHeading("教室", when {
-                matchingResult != null -> "学校查询"
-                hasSnapshot -> "历史样例"
+                cacheLabel != null -> cacheLabel
+                hasSnapshot -> "教室演示"
                 canQuery -> "查询说明"
                 else -> "待连接"
             }, when {
-                matchingResult != null -> "学校查询 · $dateText · ${building.title} · 已加载全部分页"
+                cached != null -> "$cacheLabel · $dateText · ${building.title} · 查于 ${formatSchoolTime(cached.fetchedAt.toString())}"
                 canQuery -> "选择楼栋和日期，查询自习时段的占用情况"
-                hasSnapshot -> "历史样例 · 2026年10月22日 · 仅第1页，非实时查询"
+                hasSnapshot -> "演示样例 · 2026年10月22日 · 虚构数据"
                 else -> "登录学校账号后查询教室占用"
-            } + "\n\n浅绿：无占用标记；蓝：有占用标记；灰：未知。\n无占用标记仅供自习选址参考，开放情况请以现场为准，学校状态含义仍待核对。\n\n查询需要有效的学校登录；已加载的结果不会自动更新。", onSettings, settingsEnabled)
+            } + "\n\n浅绿：无占用标记；蓝：有占用标记；灰：未知。\n无占用标记仅供自习选址参考，开放情况请以现场为准。\n\n查询结果会保存到本机。刷新需要有效的学校登录。", onSettings, settingsEnabled)
       LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item(key = "rooms-filters", contentType = "filters") {
             PocketCard(shape = PocketShapes.Hero) {
@@ -1009,7 +1191,7 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudyBuilding.entries.forEach { candidate ->
                             FilterChip(selected = candidate == building, shape = PocketShapes.Compact, enabled = !querying,
-                                onClick = { buildingName = candidate.name; queryError = null }, label = { Text(candidate.title) })
+                                onClick = { buildingName = candidate.name; dateError = false }, label = { Text(candidate.title) })
                         }
                     }
                     val colors = MaterialTheme.colorScheme
@@ -1051,22 +1233,15 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
                     }
                     Button(enabled = !querying, onClick = {
                         if (!canQuery) { onLogin(); return@Button }
-                        if (semester.weekOn(selectedDate) !in 1..30) {
-                            queryError = "请选择当前学期范围内的日期"
-                            return@Button
-                        }
-                        scope.launch {
-                            querying = true; queryError = null; queryResult = null
-                            try { queryResult = api.rooms(semester, selectedDate, building) }
-                            catch (error: CancellationException) { throw error }
-                            catch (error: Exception) {
-                                queryError = schoolErrorText(error)
-                                if (error is SchoolLoginRequired) onSessionExpired()
-                            }
-                            finally { querying = false }
-                        }
+                        dateError = semester.weekOn(selectedDate) !in 1..30
+                        if (!dateError) queries.refresh(queryKey, onSessionExpired)
                     }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = PocketShapes.Control) {
-                        Text(if (querying) "正在加载全楼教室…" else if (canQuery) "查询${building.title}" else "连接学校后查询")
+                        Text(when {
+                            querying -> if (cached == null) "正在加载全楼教室…" else "正在刷新，显示上次结果…"
+                            !canQuery -> if (cached == null) "连接学校后查询" else "连接学校后刷新"
+                            cached != null -> "刷新${building.title}"
+                            else -> "查询${building.title}"
+                        })
                     }
                     if (querying) LinearProgressIndicator(Modifier.fillMaxWidth())
                     queryError?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
@@ -1076,15 +1251,15 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("第 $first–$last 节", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), style = tabularTextStyle())
-                Text(if (matchingResult != null) "已加载${matchingResult.rooms.size} / ${matchingResult.reportedTotal}条"
-                    else if (hasSnapshot) "样例${page.rows.size} / 全楼${page.total}条" else "尚未查询", fontSize = 12.sp, color = Muted, style = tabularTextStyle())
+                Text(if (cached != null) "$cacheLabel · ${formatSchoolTime(cached.fetchedAt.toString())} · ${cached.result.reportedTotal} 间"
+                    else if (hasSnapshot) "${page.rows.size} 间演示教室" else "尚未查询", fontSize = 12.sp, color = Muted, style = tabularTextStyle())
             }
         }
         if (matchingResult == null && !hasSnapshot && !querying) item {
             EmptyCard(if (canQuery) "选择时段后查询" else "登录后查看${building.title}",
                 if (canQuery) "选好楼栋、日期和节次，点击查询。" else "连接学校账号即可查询。", Icons.Outlined.Info)
         } else if (filtered.isEmpty() && !querying) item {
-            EmptyCard("没有匹配的教室", if (hasSnapshot) "这里只筛选了10条历史样例。" else "请调整节次、搜索条件，或关闭仅看无占用标记。", Icons.Outlined.Search)
+            EmptyCard("没有匹配的教室", if (hasSnapshot) "当前筛选只用于演示样例。" else "请调整节次、搜索条件，或关闭仅看无占用标记。", Icons.Outlined.Search)
         }
         items(filtered, key = { it.code }, contentType = { "classroom" }) { room ->
             val state = remember(room, first, last) { room.status(first..last) }
@@ -1117,6 +1292,7 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
     }
     if (selectingDate) PocketDatePicker(selectedDate, today, onDismiss = { selectingDate = false }) {
         dateText = it.toString()
+        dateError = false
         selectingDate = false
     }
 }
@@ -1154,56 +1330,57 @@ private fun StatusPill(state: Occupancy) {
 
 @Composable
 private fun ExamsScreen(exams: List<Exam>, now: LocalDateTime, schoolNotice: String? = null, onSettings: () -> Unit, settingsEnabled: Boolean) {
-    var filter by rememberSaveable { mutableIntStateOf(0) }
-    var selected by remember { mutableStateOf<Exam?>(null) }
-    val filtered = remember(exams, filter, now) {
-        exams.filter { exam -> when (filter) {
-            1 -> exam.state(now) in listOf(ExamState.UPCOMING, ExamState.ONGOING)
-            2 -> exam.state(now) == ExamState.UNARRANGED
-            3 -> exam.state(now) == ExamState.ENDED
-            else -> true
-        } }.sortedWith(compareBy<Exam> { it.state(now) == ExamState.ENDED }.thenBy { it.date ?: LocalDate.MAX }.thenBy { it.start })
-    }
-    val next = remember(exams, now) { exams.filter { it.state(now) == ExamState.UPCOMING }.minByOrNull { it.date!!.atTime(it.start) } }
+    var filter by rememberSaveable { mutableStateOf(ExamFilter.ALL) }
+    var expanded by rememberSaveable(exams) { mutableStateOf(false) }
+    var selected by remember(exams) { mutableStateOf<ExamSelection?>(null) }
+    val agenda = remember(exams, now, filter) { examAgenda(exams, now, filter) }
     Column(Modifier.fillMaxSize()) {
-      PageHeading("考试", schoolStatus(schoolNotice), schoolNotice ?: "虚构考试样例，非本人考试安排，未连接学校账号。", onSettings, settingsEnabled)
-      LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (next != null) item(key = "next-exam", contentType = "next-exam") {
-            NextExamCard(next, now.toLocalDate(), demo = schoolNotice == null) { selected = next }
-        }
-        item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("全部", "待考试", "待安排", "已结束").forEachIndexed { index, title ->
-                    FilterChip(selected = filter == index, shape = PocketShapes.Compact, onClick = { filter = index }, label = { Text(title) })
+        PageHeading("考试", schoolStatus(schoolNotice), schoolNotice ?: "虚构考试样例，非本人考试安排，未连接学校账号。", onSettings, settingsEnabled)
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item(key = "filters") {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExamFilter.entries.forEach { option ->
+                        FilterChip(selected = filter == option, shape = PocketShapes.Compact,
+                            colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)),
+                            onClick = { filter = option }, label = { Text(option.title) })
+                    }
                 }
             }
-        }
-        if (filtered.isEmpty()) item { EmptyCard("没有这一类考试", if (schoolNotice == null) "这里只展示虚构样例，不代表学校尚未发布考试。" else "本次已排考试列表中没有匹配记录；其他考试可能尚未安排。", Icons.AutoMirrored.Outlined.List) }
-        itemsIndexed(filtered, key = { index, exam -> "${exam.id}#$index" }, contentType = { _, _ -> "exam" }) { _, exam ->
-            PocketCard(onClick = { selected = exam }) {
-                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    val state = exam.state(now)
-                    Text(when (state) { ExamState.UPCOMING -> "待考试"; ExamState.ONGOING -> "进行中"; ExamState.ENDED -> "已结束"; ExamState.UNARRANGED -> "时间待安排" },
-                        color = if (state == ExamState.ENDED) Muted else Blue, fontSize = 12.sp)
-                    Text(exam.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 24.sp)
-                    Text(examTimeLabel(exam), fontSize = 14.sp, style = tabularTextStyle())
-                    Text("${exam.room.ifBlank { "考场待定" }} · 座位${exam.seat ?: "未提供"}", fontSize = 13.sp, color = Muted, style = tabularTextStyle())
+            itemsIndexed(agenda.ongoing, key = { i, exam -> "ongoing:$i:${exam.id}" }) { _, exam ->
+                ExamCard(exam, now) { selected = ExamSelection(exam) }
+            }
+            agenda.next?.let { next ->
+                item(key = "next-exam") {
+                    NextExamCard(next, now.toLocalDate(), demo = schoolNotice == null) { selected = ExamSelection(next) }
                 }
+            }
+            itemsIndexed(agenda.remaining, key = { i, exam -> "exam:$i:${exam.id}" }) { _, exam ->
+                ExamCard(exam, now) { selected = ExamSelection(exam) }
+            }
+            if (agenda.ended.isNotEmpty() && filter == ExamFilter.ALL) item(key = "ended-header") {
+                PocketCard(onClick = { expanded = !expanded }, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("已结束 · ${agenda.ended.size} 场", Modifier.weight(1f), color = Muted, style = tabularTextStyle())
+                        Text(if (expanded) "收起" else "展开", fontSize = 13.sp, color = Blue)
+                        val angle = animateFloatAsState(if (expanded) 180f else 0f, tween(200), label = "展开已结束考试")
+                        Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.graphicsLayer { rotationZ = angle.value }, tint = Blue)
+                    }
+                }
+            }
+            if (expanded || filter == ExamFilter.ENDED) {
+                itemsIndexed(agenda.ended, key = { i, exam -> "ended:$i:${exam.id}" }) { _, exam ->
+                    ExamCard(exam, now, Modifier.animateItem(fadeInSpec = tween(200), fadeOutSpec = tween(180))) {
+                        selected = ExamSelection(exam)
+                    }
+                }
+            }
+            if (agenda.next == null && agenda.ongoing.isEmpty() && agenda.remaining.isEmpty() && agenda.ended.isEmpty()) item {
+                EmptyCard("没有这一类考试", if (schoolNotice == null) "这里只展示虚构样例，不代表学校尚未发布考试。" else "本次同步没有匹配记录，其他考试可能尚未安排。", Icons.AutoMirrored.Outlined.List)
             }
         }
     }
-      }
-    selected?.let { exam ->
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text(exam.name) }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (exam.batch.isNotBlank()) Text(exam.batch, style = tabularTextStyle())
-                Text(examTimeLabel(exam), style = tabularTextStyle())
-                Text("考场：${exam.room.ifBlank { "待定" }}")
-                Text("座位：${exam.seat ?: "未提供"}", style = tabularTextStyle())
-                exam.note?.takeIf { it.isNotBlank() }?.let { Text(it, color = Muted) }
-            }
-        }, confirmButton = { TextButton(onClick = { selected = null }) { Text("完成") } })
-    }
+    selected?.let { ExamDetails(it) { selected = null } }
 }
 
 @Composable
@@ -1238,7 +1415,7 @@ private fun NextExamCard(exam: Exam, today: LocalDate, demo: Boolean, onClick: (
                     Text(exam.name, color = foreground, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
                     Text("${examDate.format(ShortDate)}  ${exam.start}–${exam.end}", color = foreground,
                         fontSize = 14.sp, lineHeight = 20.sp, style = tabularTextStyle())
-                    Text("${exam.room.ifBlank { "考场待定" }} · 座位${exam.seat ?: "未提供"}", color = foreground,
+                    Text(exam.place(), color = foreground,
                         fontSize = 12.sp, lineHeight = 16.sp, style = tabularTextStyle())
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {

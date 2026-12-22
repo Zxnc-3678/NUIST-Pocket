@@ -14,6 +14,45 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 class TimetableShareTest {
+    @Test fun fileAndQrBudgetsAreIndependent() {
+        val payload = "a".repeat(MAX_SHARE_PAYLOAD)
+        val frame = timetableShareFile(payload, 0L)
+        assertEquals(frame, readTimetableShareFrame(frame.reader()))
+        assertEquals(payload, TimetableShareCollector().accept(frame, 1L))
+        assertNull(readTimetableShareFrame((frame + "b".repeat(4096)).reader()))
+        assertTrue(runCatching { timetableShareFrames(payload) }.isFailure)
+        val collector = TimetableShareCollector()
+        assertNull(collector.accept(frame + "b", 1L))
+        assertTrue(collector.invalid)
+    }
+
+    @Test fun inconsistentOrExcessivePartsDoNotDisplacePendingQr() {
+        val collector = TimetableShareCollector()
+        assertNull(collector.accept("NP1|A|100|2|0|ok", 1L))
+        listOf("NP1|A|101|2|1|changed", "NP1|X|100|${MAX_QR_PARTS + 1}|0|a",
+            "NP1|X|100|2|1|" + "a".repeat(TIMETABLE_QR_PART_SIZE + 1)).forEach {
+            assertNull(collector.accept(it, 1L))
+            assertTrue(collector.invalid)
+            assertEquals(1, collector.received)
+        }
+        assertEquals("okdone", collector.accept("NP1|A|100|2|1|done", 1L))
+    }
+
+    @Test fun oversizedInflatedJsonIsRejectedEvenWhenOtherwiseValid() {
+        val term = Semester("2026-2027-1", LocalDate.of(2026, 8, 31))
+        val valid = encodeSharedTimetable(WidgetSchedule(term, emptyList(), emptyList(), "示例"))
+        val gzip = java.util.Base64.getUrlDecoder().decode(valid)
+        val json = java.util.zip.GZIPInputStream(gzip.inputStream()).use { it.readBytes() }
+        val compressed = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(compressed).use {
+            it.write(json)
+            it.write(ByteArray(MAX_SHARE_JSON_BYTES) { 32 })
+        }
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(compressed.toByteArray())
+        assertTrue(payload.length < MAX_SHARE_PAYLOAD)
+        assertNull(readSharedTimetable(payload))
+    }
+
     @Test fun courseDetailsAndTemporaryDayOffSurviveACompleteRoundTrip() {
         val term = Semester("2026-2027-1", LocalDate.of(2026, 8, 31))
         val course = CourseSlot("demo", "C1", "新时代中国特色社会主义理论与实践", "教师", "明德N101", 4, 3, 4,
@@ -74,6 +113,28 @@ class TimetableShareTest {
         val collector = TimetableShareCollector()
         assertNull(collector.accept("NP1|OLD|$expires|2|0|first", now))
         assertEquals("firstsecond", collector.accept("NP1|OLD|$expires|2|1|second", now))
+    }
+
+    @Test fun unrelatedQrDoesNotDiscardPartsOfAnActiveShare() {
+        val now = 1_700_000_000_000L
+        val expires = now + TIMETABLE_SHARE_LIFETIME_MS
+        val collector = TimetableShareCollector()
+        assertNull(collector.accept("NP1|SAMPLE|$expires|2|0|first", now))
+        assertNull(collector.accept("https://example.com/ordinary-qr", now))
+        assertTrue(collector.invalid)
+        assertEquals(1, collector.received)
+        assertEquals("firstsecond", collector.accept("NP1|SAMPLE|$expires|2|1|second", now))
+    }
+
+    @Test fun truncatedFileDoesNotDecodeAsACompleteTimetable() {
+        val now = 1_700_000_000_000L
+        val term = Semester("2026-2027-1", LocalDate.of(2026, 8, 31))
+        val schedule = WidgetSchedule(term, emptyList(), emptyList(), "示例")
+        val file = timetableShareFile(encodeSharedTimetable(schedule), now)
+        val collector = TimetableShareCollector()
+        val truncated = collector.accept(file.dropLast(12), now)!!
+        assertNull(readSharedTimetable(truncated))
+        assertEquals(term, readSharedTimetable(collector.accept(file, now)!!)!!.semester)
     }
 
     @Test fun sixteenCoursesCanBeEncodedInOneQrAndReadBackWithoutLosingDetails() {

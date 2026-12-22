@@ -1,5 +1,6 @@
 package cn.nuist.pocket
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
@@ -10,7 +11,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Build
-import android.os.SystemClock
 import android.util.SizeF
 import android.util.TypedValue
 import android.view.View
@@ -22,10 +22,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
 import java.time.LocalDateTime
-import java.time.Duration
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 /** Local-cache-only widget: no login WebView, credentials, or background network requests. */
 class TodayWidgetProvider : AppWidgetProvider() {
@@ -39,9 +41,17 @@ class TodayWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action !in refreshActions) return
+        // A queued refresh reads the newest data when it acquires the lock. Changes during rendering queue one follow-up.
+        val requested = intent.action == REFRESH
+        if (requested && !queuedRefresh.compareAndSet(false, true)) return
         val pending = goAsync()
         scope.launch {
-            try { mutex.withLock { updateAll(context.applicationContext) } }
+            try {
+                mutex.withLock {
+                    if (requested) queuedRefresh.set(false)
+                    updateAll(context.applicationContext, scheduled = intent.action == MIDNIGHT)
+                }
+            }
             finally { pending.finish() }
         }
     }
@@ -54,6 +64,9 @@ class TodayWidgetProvider : AppWidgetProvider() {
         private val zone = ZoneId.of("Asia/Shanghai")
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val mutex = Mutex()
+        private val queuedRefresh = AtomicBoolean()
+        private var lastSchedule: Pair<SchoolSnapshotToken, WidgetSchedule>? = null
+        private var lastBackground = WeakReference<Bitmap>(null)
         private val refreshActions = setOf(REFRESH, MIDNIGHT, Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_MY_PACKAGE_REPLACED)
 
@@ -68,27 +81,37 @@ class TodayWidgetProvider : AppWidgetProvider() {
             Intent(context, TodayWidgetProvider::class.java).setAction(MIDNIGHT),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        private fun updateAll(context: Context) {
+        private fun updateAll(context: Context, scheduled: Boolean) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, TodayWidgetProvider::class.java))
             if (ids.isEmpty()) return
             val preferences = AppPreferences(context)
             val token = preferences.captureSchoolSnapshot()
             val track = token.track
-            val snapshot = loadLocalSchedule(context, track)
+            val snapshot = lastSchedule?.takeIf { scheduled && it.first == token }?.second
+                ?: loadLocalSchedule(context, track)
+            lastSchedule = snapshot?.let { token to it }
             val now = LocalDateTime.now(zone)
             val agenda = snapshot?.let { widgetAgenda(it, now) }
-            // Share one bounded bitmap across all responsive sizes; no image decoding in render.
-            val background = loadWidgetBackground(context)
+            // Minute ticks can reuse the bounded image from a previous render. User edits reload it.
+            val background = (if (scheduled) lastBackground.get() else null) ?: loadWidgetBackground(context)
+            lastBackground = WeakReference(background)
             val appearance = WidgetAppearance(context)
             appearance.syncAppPrimary(appearance.appPrimary(preferences))
             val todos = if (appearance.showTodos) runCatching { widgetTodos(TodoStore(context).load(), now.toLocalDate()) }.getOrDefault(emptyList()) else emptyList()
+            var visibleCount = 0
+            fun renderSize(width: Int, height: Int): RemoteViews {
+                val layout = widgetTodoLayout(width, height, context.resources.configuration.fontScale,
+                    agenda?.entries?.size ?: 0, todos.size)
+                visibleCount = maxOf(visibleCount, layout.courseCapacity)
+                return render(context, snapshot, agenda, now, width, height, todos, background, appearance, layout)
+            }
             ids.forEach { id ->
                 val options = manager.getAppWidgetOptions(id)
-                val shortHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 300).coerceAtLeast(120)
-                val tallHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, shortHeight).coerceAtLeast(120)
-                val narrowWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 280).coerceAtLeast(120)
-                val wideWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, narrowWidth).coerceAtLeast(120)
+                val shortHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 300).coerceAtLeast(1)
+                val tallHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, shortHeight).coerceAtLeast(1)
+                val narrowWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 280).coerceAtLeast(1)
+                val wideWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, narrowWidth).coerceAtLeast(1)
                 val sizes = if (Build.VERSION.SDK_INT >= 31) {
                     @Suppress("DEPRECATION")
                     val reported = if (Build.VERSION.SDK_INT >= 33) options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
@@ -96,24 +119,34 @@ class TodayWidgetProvider : AppWidgetProvider() {
                     reported?.filter { it.width.isFinite() && it.height.isFinite() && it.width > 0 && it.height > 0 }?.distinct()?.take(8)
                 } else null
                 val views = if (Build.VERSION.SDK_INT >= 31 && !sizes.isNullOrEmpty()) {
-                    RemoteViews(sizes.associateWith { render(context, snapshot, agenda, now, it.width.toInt(), it.height.toInt(), todos, background, appearance) })
+                    RemoteViews(sizes.associateWith { renderSize(it.width.toInt(), it.height.toInt()) })
                 } else RemoteViews(
-                    render(context, snapshot, agenda, now, wideWidth, shortHeight, todos, background, appearance),
-                    render(context, snapshot, agenda, now, narrowWidth, tallHeight, todos, background, appearance))
+                    renderSize(wideWidth, shortHeight),
+                    renderSize(narrowWidth, tallHeight))
                 if (!preferences.whileSnapshot(token) { manager.updateAppWidget(id, views) }) {
                     requestRefresh(context)
                     return
                 }
             }
-            val next = (agenda?.nextChange ?: now.toLocalDate().plusDays(1).atStartOfDay()).atZone(zone).toInstant().toEpochMilli()
+            val midnight = now.toLocalDate().plusDays(1).atStartOfDay()
+            val next = agenda?.nextRefresh(now, visibleCount) ?: midnight
+            if (!preferences.whileSnapshot(token) { scheduleRefresh(context, next, next < midnight) }) requestRefresh(context)
+        }
+
+        @SuppressLint("ScheduleExactAlarm") // Use existing access and a non-wakeup alarm.
+        private fun scheduleRefresh(context: Context, next: LocalDateTime, courseUpdate: Boolean) {
             val alarms = context.getSystemService(AlarmManager::class.java)
-            // Only schedule the next class boundary. Native Chronometers tick in the launcher;
-            // this app does not run a per-minute service or wake the device just to update a card.
-            if (!preferences.whileSnapshot(token) { alarms.set(AlarmManager.RTC, next, alarmIntent(context)) }) requestRefresh(context)
+            val at = next.atZone(zone).toInstant().toEpochMilli()
+            val intent = alarmIntent(context)
+            if (courseUpdate && (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms())) {
+                alarms.setExact(AlarmManager.RTC, at, intent)
+            } else alarms.set(AlarmManager.RTC, at, intent)
         }
 
         internal fun render(context: Context, snapshot: WidgetSchedule?, agenda: WidgetAgenda?, now: LocalDateTime, width: Int, height: Int,
-                            todos: List<TodoItem> = emptyList(), background: Bitmap? = null, appearance: WidgetAppearance = WidgetAppearance(context)): RemoteViews {
+                            todos: List<TodoItem> = emptyList(), background: Bitmap? = null, appearance: WidgetAppearance = WidgetAppearance(context),
+                            todoLayout: WidgetTodoLayout = widgetTodoLayout(width, height, context.resources.configuration.fontScale,
+                                agenda?.entries?.size ?: 0, todos.size)): RemoteViews {
             val view = RemoteViews(context.packageName, R.layout.widget_today)
             val tone = appearance.tone
             val dark = tone == WidgetTone.DARK
@@ -137,7 +170,6 @@ class TodayWidgetProvider : AppWidgetProvider() {
             }
             val policy = widgetLayoutPolicy(width, height, context.resources.configuration.fontScale)
             val entries = agenda?.entries.orEmpty()
-            val todoLayout = widgetTodoLayout(width, height, context.resources.configuration.fontScale, entries.size, todos.size)
             val legacyImage = background != null && Build.VERSION.SDK_INT < 31
             view.setViewVisibility(R.id.widget_wallpaper, if (background != null && !legacyImage) View.VISIBLE else View.GONE)
             view.setViewVisibility(R.id.widget_wallpaper_legacy, if (legacyImage) View.VISIBLE else View.GONE)
@@ -166,8 +198,11 @@ class TodayWidgetProvider : AppWidgetProvider() {
             view.setTextColor(R.id.widget_empty, tone.muted)
             view.setTextColor(R.id.widget_todo_heading, accentText)
             if (policy.compact) {
+                val padding = (6 * context.resources.displayMetrics.density).roundToInt()
+                view.setViewPadding(R.id.widget_root, padding, padding, padding, padding)
                 view.setTextViewTextSize(R.id.widget_date, TypedValue.COMPLEX_UNIT_SP, 13f)
                 view.setTextViewTextSize(R.id.widget_week, TypedValue.COMPLEX_UNIT_SP, 11f)
+                view.setTextViewTextSize(R.id.widget_empty, TypedValue.COMPLEX_UNIT_SP, 12f)
             }
             val date = agenda?.date ?: now.toLocalDate()
             val open = PendingIntent.getActivity(context, 0,
@@ -183,56 +218,61 @@ class TodayWidgetProvider : AppWidgetProvider() {
             val day = listOf("一", "二", "三", "四", "五", "六", "日")[date.dayOfWeek.value - 1]
             val week = snapshot?.semester?.weekOn(date)
             val relativeDate = if (date == now.toLocalDate()) "今天" else "明天"
-            view.setTextViewText(R.id.widget_date, if (policy.compact) "$relativeDate ${date.format(DateTimeFormatter.ofPattern("M/d"))}"
-                else "$relativeDate · ${date.format(DateTimeFormatter.ofPattern("M月d日"))} / 周$day")
+            val capacity = todoLayout.courseCapacity
+            val narrowHeader = width < 172
+            val fullDate = "$relativeDate · ${date.format(DateTimeFormatter.ofPattern("M月d日"))} / 周$day"
+            view.setTextViewText(R.id.widget_date, when {
+                narrowHeader && entries.size > capacity -> "$relativeDate · ${entries.size}课"
+                width < 126 -> relativeDate
+                policy.compact -> "$relativeDate ${date.format(DateTimeFormatter.ofPattern("M/d"))}"
+                else -> fullDate
+            })
+            view.setContentDescription(R.id.widget_date, fullDate)
+            view.setViewVisibility(R.id.widget_week, if (narrowHeader) View.GONE else View.VISIBLE)
             view.setTextViewText(R.id.widget_week, when {
+                entries.size > capacity -> "${entries.size}门课"
                 week == null -> "今日课表"
                 week < 1 -> "学期未开始"
                 else -> "第${week}周"
             })
             view.removeAllViews(R.id.widget_courses)
-            if (entries.size > todoLayout.courseCapacity && week != null && week > 0) {
-                view.setTextViewText(R.id.widget_week, "${week}周·${entries.size}课")
-            }
-            val capacity = todoLayout.courseCapacity
             view.setViewVisibility(R.id.widget_courses, if (entries.isNotEmpty() && capacity > 0) View.VISIBLE else View.GONE)
             entries.take(capacity).forEach { entry ->
                 val course = entry.course
                 val row = RemoteViews(context.packageName, if (policy.compact) R.layout.widget_course_compact else R.layout.widget_course)
-                row.setTextViewText(R.id.widget_start, entry.start?.toLocalTime()?.toString() ?: "待定")
-                row.setTextViewText(R.id.widget_end, "${if (policy.compact) "– " else ""}${entry.end?.toLocalTime()?.toString() ?: "待定"}")
+                row.setTextViewText(R.id.widget_start, entry.start?.widgetTime() ?: "待定")
+                row.setTextViewText(R.id.widget_end, "${if (policy.compact) "– " else ""}${entry.end?.widgetTime() ?: "待定"}")
                 row.setTextViewText(R.id.widget_name, course.displayName)
-                row.setInt(R.id.widget_name, "setMaxLines", policy.nameLines)
-                row.setInt(R.id.widget_detail, "setMaxLines", policy.detailLines)
-                row.setTextViewText(R.id.widget_detail, "第${course.firstPeriod}–${course.lastPeriod}节 | ${course.room.ifBlank { "地点待定" }}${if (policy.compact) "" else " | ${course.teacher.ifBlank { "教师待定" }}"}")
+                val room = course.room.ifBlank { "地点待定" }
+                val periodAndRoom = "第${course.firstPeriod}–${course.lastPeriod}节 | $room"
+                row.setTextViewText(R.id.widget_detail, when {
+                    width < 172 -> room
+                    policy.compact -> periodAndRoom
+                    else -> "$periodAndRoom | ${course.teacher.ifBlank { "教师待定" }}"
+                })
                 row.setInt(R.id.widget_course_root, "setBackgroundResource", cardBackground)
                 row.setInt(R.id.widget_stripe, "setBackgroundColor",
                     course.customColorHex?.let(android.graphics.Color::parseColor) ?: accent)
                 row.setTextColor(R.id.widget_name, tone.ink)
                 row.setTextColor(R.id.widget_detail, tone.muted)
-                listOf(R.id.widget_start, R.id.widget_end, R.id.widget_countdown, R.id.widget_state).forEach {
+                listOf(R.id.widget_start, R.id.widget_end, R.id.widget_state).forEach {
                     row.setTextColor(it, accentText)
                 }
-                val target = entry.countdownTarget
-                row.setViewVisibility(R.id.widget_countdown, if (target != null) View.VISIBLE else View.GONE)
-                val unknownTime = target == null && (entry.start == null || entry.state == WidgetCourseState.ONGOING)
-                row.setViewVisibility(R.id.widget_state, if (unknownTime) View.VISIBLE else View.GONE)
-                row.setTextViewText(R.id.widget_state, when {
-                    entry.state == WidgetCourseState.ONGOING -> "上课中 · 结束时间待定"
-                    entry.start == null -> "时间待定"
-                    else -> "待上课"
-                })
-                row.setChronometerCountDown(R.id.widget_countdown, true)
-                val base = SystemClock.elapsedRealtime() + (target?.let { Duration.between(now, it).toMillis() } ?: 0L)
-                row.setChronometer(R.id.widget_countdown, base,
-                    if (entry.state == WidgetCourseState.IMMINENT) {
-                        if (policy.compact) "即将上课 · %s" else "即将上课 · %s 后开始"
-                    } else if (policy.compact) "下课倒计时 %s" else "上课中 · %s 后下课", target != null)
+                val countdown = entry.countdown(now)
+                val status = if (narrowHeader) countdown?.let { "${it.minutes}分" }
+                    else entry.status(countdown, compact = policy.compact)
+                row.setViewVisibility(R.id.widget_state, if (status != null) View.VISIBLE else View.GONE)
+                row.setTextViewText(R.id.widget_state, status.orEmpty())
+                row.setContentDescription(R.id.widget_state, entry.status(countdown).orEmpty())
                 row.setOnClickPendingIntent(R.id.widget_course_root, open)
                 view.addView(R.id.widget_courses, row)
             }
-            view.setViewVisibility(R.id.widget_empty, if (entries.isEmpty() && !(todoLayout.showSummary && height < 220)) View.VISIBLE else View.GONE)
+            view.setViewVisibility(R.id.widget_empty, if (entries.isEmpty() || capacity == 0) View.VISIBLE else View.GONE)
             view.setTextViewText(R.id.widget_empty, when {
+                entries.isNotEmpty() -> "${entries.size} 门课 · 点开查看"
+                narrowHeader && snapshot == null -> "点开连接课表"
+                narrowHeader && week != null && week < 1 -> "学期未开始"
+                narrowHeader -> "明天没有排课"
                 snapshot == null -> "打开 App，登录或导入课表"
                 week != null && week < 1 -> "学期尚未开始，点开查看课表"
                 else -> "明天没有排课，安排自己的时间吧"

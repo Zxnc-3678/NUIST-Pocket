@@ -99,7 +99,7 @@ class SchedulePresentationTest {
         assertTrue(coursesOnDate(listOf(course(setOf(1))), semester, semester.firstMonday.minusDays(4)).isEmpty())
     }
     @Test fun capacityRespectsSmallWidgetsAndLargeText() {
-        assertEquals(0, widgetCourseCapacity(150, 1f))
+        assertEquals(1, widgetCourseCapacity(150, 1f))
         assertEquals(3, widgetCourseCapacity(360, 1f))
         assertTrue(widgetCourseCapacity(360, 1.5f) < widgetCourseCapacity(360, 1f))
         assertEquals(6, widgetCourseCapacity(2000, 1f))

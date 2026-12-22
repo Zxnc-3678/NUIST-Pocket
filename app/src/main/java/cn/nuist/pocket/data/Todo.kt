@@ -61,14 +61,13 @@ data class WidgetTodoLayout(val courseCapacity: Int, val todoRows: Int, val show
 /** Reserve a compact footer without hiding the first class or overflowing a short widget. */
 fun widgetTodoLayout(width: Int, height: Int, fontScale: Float, courses: Int, todos: Int): WidgetTodoLayout {
     val policy = widgetLayoutPolicy(width, height, fontScale)
-    if (todos == 0) return WidgetTodoLayout(policy.capacity, 0, false)
-    val scale = fontScale.coerceAtLeast(1f)
-    val available = height / scale - WIDGET_HEADER_DP
+    if (todos == 0 || height < WIDGET_TODO_MIN_HEIGHT_DP) return WidgetTodoLayout(policy.capacity, 0, false)
+    val emptyCardDp = if (courses == 0) 44 else 0
+    val available = policy.availableDp - emptyCardDp
     if (available < 28) return WidgetTodoLayout(policy.capacity, 0, false)
-    val courseHeight = widgetCourseRowDp(policy.compact)
-    val capacity = ((available - 28) / courseHeight).toInt().coerceIn(0, policy.capacity)
-    if (courses > 0 && policy.capacity > 0 && capacity == 0) return WidgetTodoLayout(policy.capacity, 0, false)
-    val used = minOf(courses, capacity) * courseHeight
+    val capacity = ((available - 28) / policy.rowDp).toInt().coerceIn(0, policy.capacity)
+    if (courses > 0 && capacity == 0) return WidgetTodoLayout(policy.capacity, 0, false)
+    val used = minOf(courses, capacity) * policy.rowDp
     val rows = ((available - used - 28) / 28).toInt().coerceIn(0, minOf(todos, 2))
     return WidgetTodoLayout(capacity, rows, true)
 }

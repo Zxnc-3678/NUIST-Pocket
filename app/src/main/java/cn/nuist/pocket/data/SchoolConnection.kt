@@ -166,10 +166,11 @@ class SchoolApi(private val connection: SchoolTransport, private val track: Stud
         val code = building.code
         val records = linkedMapOf<String, Classroom>()
         var expectedTotal: Int? = null
-        // 每页沿用实测值10；有界翻页，避免学校异常响应造成无限请求。
+        // 以实际返回条数继续翻页，兼容学校限制每页数量的情况。
         for (pageNumber in 1..100) {
             coroutineContext.ensureActive()
-            val page = SchoolParser.classrooms(connection.post(SchoolRequests.rooms(semester, date, code, pageNumber)))
+            val request = SchoolRequests.rooms(semester, date, code, pageNumber, pageSize = 50)
+            val page = SchoolParser.classrooms(connection.post(request))
             val total = page.total ?: throw SchoolConnectionError("学校未返回教室总数，无法确认查询完整性")
             if (expectedTotal != null && total != expectedTotal) throw SchoolConnectionError("查询期间教室列表发生变化，请重试")
             expectedTotal = total

@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
 import cn.nuist.pocket.data.CourseSlot
+import cn.nuist.pocket.data.Exam
+import cn.nuist.pocket.data.Period
 import cn.nuist.pocket.data.TodoItem
 import java.time.LocalTime
 
@@ -50,6 +52,36 @@ internal sealed interface DayTimelineEntry {
         override val time get() = item.time
         override val key get() = "todo:${item.id}"
     }
+
+    data class Examination(val exam: Exam, val index: Int, val conflicts: List<String>) : DayTimelineEntry {
+        override val time get() = exam.start
+        override val key get() = "exam:${exam.id}:$index"
+    }
+}
+
+internal fun dayTimeline(courses: List<CourseSlot>, todos: List<TodoItem>, exams: List<Exam>, periods: List<Period>): List<DayTimelineEntry> {
+    val times = courses.map { it.times(periods) }
+    return buildList<DayTimelineEntry> {
+        exams.forEachIndexed { index, exam ->
+            val start = exam.start ?: return@forEachIndexed
+            val end = exam.end
+            fun overlaps(from: LocalTime?, to: LocalTime?) = end != null && start < end &&
+                from != null && to != null && from < to && start < to && from < end
+            val conflicts = buildList<String> {
+                times.forEachIndexed { i, (from, to) ->
+                    if (overlaps(from, to))
+                        add("课程「${courses[i].displayName}」")
+                }
+                exams.forEachIndexed { i, other ->
+                    if (i != index && overlaps(other.start, other.end))
+                        add("考试「${other.name}」")
+                }
+            }
+            add(DayTimelineEntry.Examination(exam, index, conflicts))
+        }
+        courses.forEachIndexed { index, slot -> add(DayTimelineEntry.Course(slot, index, times[index].first)) }
+        todos.forEach { if (it.time != null) add(DayTimelineEntry.Task(it)) }
+    }.sortedBy { it.time ?: LocalTime.MAX }
 }
 
 @Composable

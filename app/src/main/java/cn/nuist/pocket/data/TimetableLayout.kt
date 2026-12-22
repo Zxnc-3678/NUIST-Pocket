@@ -3,10 +3,16 @@ package cn.nuist.pocket.data
 /** Overlapping alternatives share one tappable block instead of hiding one another. */
 data class TimetableBlock(val first: Int, val last: Int, val groups: List<OverviewCourseGroup>)
 
-fun timetableBlocks(courses: List<CourseSlot>, day: Int, week: Int, showInactive: Boolean): List<TimetableBlock> {
-    val groups = overviewGroups(courses).filter {
-        it.course.weekday == day && (showInactive || it.activePlacements(week).isNotEmpty())
-    }.sortedWith(compareBy<OverviewCourseGroup> { it.course.firstPeriod }.thenBy { it.course.lastPeriod })
+fun timetableBlocks(courses: List<CourseSlot>, day: Int, week: Int, showInactive: Boolean): List<TimetableBlock> =
+    timetableDays(courses, week, showInactive)[day].orEmpty()
+
+internal fun timetableDays(courses: List<CourseSlot>, week: Int, showInactive: Boolean): Map<Int, List<TimetableBlock>> {
+    // overviewGroups preserves overviewCourses' weekday / first / last ordering.
+    val days = overviewGroups(courses).filter { showInactive || week in it.weeks }.groupBy { it.course.weekday }
+    return (1..7).associateWith { sessionBlocks(days[it].orEmpty(), week) }
+}
+
+private fun sessionBlocks(groups: List<OverviewCourseGroup>, week: Int): List<TimetableBlock> {
     // Split the visual intervals before grouping overlaps so a morning alternative
     // cannot stretch into the afternoon or appear in its details.
     return listOf(1..4, 5..8, 9..Int.MAX_VALUE).flatMap { session ->
@@ -21,7 +27,7 @@ fun timetableBlocks(courses: List<CourseSlot>, day: Int, week: Int, showInactive
         } else blocks += TimetableBlock(first, last, listOf(group))
       }
       blocks.map { block -> block.copy(groups = block.groups.sortedWith(
-        compareBy<OverviewCourseGroup> { it.activePlacements(week).isEmpty() }.thenBy { it.course.firstPeriod }.thenBy { it.course.name })) }
+        compareBy<OverviewCourseGroup> { week !in it.weeks }.thenBy { it.course.firstPeriod }.thenBy { it.course.name })) }
     }
 }
 

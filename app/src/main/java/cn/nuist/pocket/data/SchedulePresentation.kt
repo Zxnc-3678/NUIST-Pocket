@@ -91,20 +91,19 @@ data class WidgetSchedule(
 fun WidgetSchedule.coursesOn(date: LocalDate): List<CourseSlot> =
     if (date in suspendedDates) emptyList() else coursesOnDate(courses, semester, date)
 
-data class WidgetLayoutPolicy(val compact: Boolean, val nameLines: Int, val detailLines: Int, val capacity: Int)
+data class WidgetLayoutPolicy(val compact: Boolean, val availableDp: Float, val rowDp: Int, val capacity: Int)
 
-internal const val WIDGET_HEADER_DP = 82
-internal fun widgetCourseRowDp(compact: Boolean): Int = if (compact) 92 else 72
+// Host options report actual dp, not grid spans. Keep the typical two-row portrait band free of tasks.
+internal const val WIDGET_TODO_MIN_HEIGHT_DP = 232
 
 /** Actual launcher dimensions, not icon-column counts, determine the layout. */
 fun widgetLayoutPolicy(widthDp: Int, heightDp: Int, fontScale: Float): WidgetLayoutPolicy {
     val scale = fontScale.coerceAtLeast(1f)
-    val short = heightDp < 250
-    val compact = widthDp < 260 || short
-    val header = WIDGET_HEADER_DP
-    val row = widgetCourseRowDp(compact)
-    return WidgetLayoutPolicy(compact, 1, 1,
-        ((heightDp - header * scale) / (row * scale)).toInt().coerceIn(0, 6))
+    val compact = widthDp < 260 || heightDp < WIDGET_TODO_MIN_HEIGHT_DP
+    val headerDp = if (compact) 60 else 78
+    val rowDp = if (compact) 56 else 72
+    val availableDp = (heightDp / scale - headerDp).coerceAtLeast(0f)
+    return WidgetLayoutPolicy(compact, availableDp, rowDp, (availableDp / rowDp).toInt().coerceAtMost(6))
 }
 
 fun widgetCourseCapacity(heightDp: Int, fontScale: Float): Int = widgetLayoutPolicy(280, heightDp, fontScale).capacity

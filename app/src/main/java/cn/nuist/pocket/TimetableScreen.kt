@@ -10,6 +10,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material3.*
@@ -22,15 +23,12 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -64,53 +62,28 @@ internal fun Modifier.timetableWallpaperBlur(radius: Float): Modifier =
 
 internal class TimetableOpacity(private val preferences: AppPreferences) {
     var alpha by mutableFloatStateOf(preferences.timetableCardOpacity / 100f)
-    var lightGlassAlpha by mutableFloatStateOf(preferences.lightGlassOpacity / 100f)
 
-    fun save(lightGlass: Boolean) {
-        if (lightGlass) preferences.lightGlassOpacity = (lightGlassAlpha * 100).roundToInt()
-        else preferences.timetableCardOpacity = (alpha * 100).roundToInt()
+    fun save() {
+        preferences.timetableCardOpacity = (alpha * 100).roundToInt()
         reload()
     }
 
     fun reload() {
         alpha = preferences.timetableCardOpacity / 100f
-        lightGlassAlpha = preferences.lightGlassOpacity / 100f
     }
 
-    fun surfaceAlpha(style: CourseCardStyle, dark: Boolean, hasWallpaper: Boolean): Float {
-        val value = if (hasWallpaper) alpha else 1f
-        return when {
-            style != CourseCardStyle.LiquidGlass -> value
-            !dark -> lightGlassAlpha
-            else -> darkGlassSurfaceAlpha(value)
-        }
-    }
-}
-
-private fun darkGlassSurfaceAlpha(opacity: Float): Float =
-    0.12f + (opacity.coerceIn(0.50f, 0.98f) - 0.50f) / 0.48f * 0.22f
-
-@Composable
-private fun glassTextShadow(liquid: Boolean, dark: Boolean): Shadow? {
-    if (!liquid) return null
-    val color = if (dark) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.65f)
-    return Shadow(color, blurRadius = with(LocalDensity.current) { 1.5.dp.toPx() })
+    fun surfaceAlpha(hasWallpaper: Boolean) = if (hasWallpaper) alpha else 1f
 }
 
 @Composable
-internal fun TimetableOpacitySlider(opacity: TimetableOpacity, style: CourseCardStyle) {
-    val liquid = style == CourseCardStyle.LiquidGlass
-    val dark = LocalPocketDark.current
-    val lightGlass = liquid && !dark
-    val shownAlpha = opacity.surfaceAlpha(style, dark, hasWallpaper = true)
-    Text("${if (liquid) "玻璃面不透明度" else "课块不透明度"} ${(shownAlpha * 100).roundToInt()}%",
+internal fun TimetableOpacitySlider(opacity: TimetableOpacity) {
+    Text("课块不透明度 ${(opacity.alpha * 100).roundToInt()}%",
         fontSize = 13.sp, style = tabularTextStyle())
-    val range = LIGHT_GLASS_OPACITY_RANGE
     Slider(
-        value = if (lightGlass) opacity.lightGlassAlpha else opacity.alpha,
-        onValueChange = { if (lightGlass) opacity.lightGlassAlpha = it else opacity.alpha = it },
-        valueRange = if (lightGlass) range.first / 100f..range.last / 100f else 0.50f..0.98f,
-        onValueChangeFinished = { opacity.save(lightGlass) },
+        value = opacity.alpha,
+        onValueChange = { opacity.alpha = it },
+        valueRange = 0.50f..0.98f,
+        onValueChangeFinished = opacity::save,
     )
 }
 
@@ -133,7 +106,7 @@ private fun TimetableBreak(label: String?, hasWallpaper: Boolean, modifier: Modi
     val colors = MaterialTheme.colorScheme
     val edge = colors.outlineVariant.copy(alpha = 0.45f)
     Box(modifier.fillMaxWidth().height(22.dp)
-        .background(colors.surfaceVariant.copy(alpha = if (hasWallpaper) 0.45f else 0.88f))
+        .background(colors.surfaceVariant.copy(alpha = if (hasWallpaper) 0.74f else 0.88f))
         .drawBehind {
             val stroke = 0.5.dp.toPx()
             drawLine(edge, Offset(0f, stroke / 2), Offset(size.width, stroke / 2), stroke)
@@ -152,14 +125,12 @@ private fun ColorScheme.courseTileColors(
     val accent = if (active) courseAccentColor(code, name, dark, customColorHex) else onSurfaceVariant.copy(alpha = 0.5f)
     val morandi = active && style == CourseCardStyle.MorandiFill
     val fill = when {
-        style == CourseCardStyle.LiquidGlass && !dark -> Color.White
         !active -> if (dark) surface else surfaceVariant
         morandi -> lerp(accent, surface, if (dark) 0.72f else 0.84f)
         dark -> surfaceVariant
         else -> surface
     }
     val title = when {
-        !active && style == CourseCardStyle.LiquidGlass -> lerp(onSurfaceVariant, onSurface, 0.40f)
         !active -> onSurfaceVariant
         morandi -> lerp(accent, onSurface, if (dark) 0.48f else 0.66f)
         else -> onSurface
@@ -170,24 +141,14 @@ private fun ColorScheme.courseTileColors(
 private fun CourseCardStyle.tileBorder(dark: Boolean, tint: Color? = null): BorderStroke? = when (this) {
     CourseCardStyle.GlassOutline -> BorderStroke(0.8.dp,
         (tint?.let { lerp(Color.White, it, 0.55f) } ?: Color.White).copy(alpha = if (dark) 0.18f else 0.60f))
-    CourseCardStyle.LiquidGlass -> BorderStroke(1.dp, Brush.linearGradient(
-        0f to Color.White.copy(alpha = if (dark) 0.55f else 0.85f),
-        0.5f to Color.White.copy(alpha = if (dark) 0.10f else 0.20f),
-        1f to Color.White.copy(alpha = if (dark) 0.25f else 0.45f),
-    ))
     else -> null
 }
 
 @Composable
 private fun CourseAccentBar(style: CourseCardStyle, accent: Color) {
     if (style != CourseCardStyle.MorandiFill) {
-        val width = when (style) {
-            CourseCardStyle.ClassicBar -> 3.dp
-            CourseCardStyle.LiquidGlass -> 1.dp
-            else -> 2.dp
-        }
-        val color = if (style == CourseCardStyle.LiquidGlass) accent.copy(alpha = accent.alpha * 0.72f) else accent
-        Box(Modifier.fillMaxHeight().width(width).background(color, CircleShape))
+        val width = if (style == CourseCardStyle.ClassicBar) 3.dp else 2.dp
+        Box(Modifier.fillMaxHeight().width(width).background(accent, CircleShape))
     }
 }
 
@@ -195,12 +156,12 @@ private fun CourseAccentBar(style: CourseCardStyle, accent: Color) {
 @Composable
 internal fun TimetableScreen(courses: List<CourseSlot>, periods: List<Period>, semester: Semester, today: LocalDate, demo: Boolean,
                              preferences: AppPreferences, onSettings: () -> Unit, settingsEnabled: Boolean,
-                             wallpaper: TimetableWallpaperImages? = null, wallpaperFade: Float = 0.45f, suspendedDates: Set<LocalDate> = emptySet(),
+                             wallpaper: Bitmap? = null, wallpaperFade: Float = 0.45f, suspendedDates: Set<LocalDate> = emptySet(),
                              settingsOpensDisplay: Boolean = false, appearanceRevision: Int = 0,
                              opacity: TimetableOpacity = remember(preferences) { TimetableOpacity(preferences) },
-                             edits: CourseEdits? = null, immersiveViewport: GlassViewport? = null) {
+                             edits: CourseEdits? = null, immersive: Boolean = false) {
     val termCourses = remember(courses, semester) { courses.filter { it.semester == semester.code } }
-    val maxWeek = edits?.lastWeek ?: teachingWeekLimit(termCourses)
+    val maxWeek = edits?.lastWeek ?: remember(termCourses) { teachingWeekLimit(termCourses) }
     val pager = key(semester.code, semester.firstMonday) {
         rememberPagerState(initialPage = semester.weekOn(today).coerceIn(1, maxWeek) - 1, pageCount = { maxWeek })
     }
@@ -231,20 +192,11 @@ internal fun TimetableScreen(courses: List<CourseSlot>, periods: List<Period>, s
     val wallpaperBlur = remember(appearanceRevision) { preferences.timetableWallpaperBlur }
     val gridBorder = Modifier.timetableGridBorder(gridStyle, colors.outlineVariant)
     val courseBorder = remember(cardStyle, dark) { cardStyle.tileBorder(dark) }
-    val liquid = cardStyle == CourseCardStyle.LiquidGlass
-    val fillOpacity = opacity.surfaceAlpha(cardStyle, dark, hasWallpaper = wallpaper != null)
-    val immersive = immersiveViewport != null
-    val railColor = colors.surface.copy(alpha = if (immersive) if (dark) 0.62f else 0.66f else 0.94f)
-    val textShadow = glassTextShadow(liquid, dark)
-    val locationColor = if (liquid) colors.onSurface.copy(alpha = 0.85f) else timetableMuted
-    val lastPeriod = maxOf(11, termCourses.mapNotNull { it.lastPeriod }.maxOrNull() ?: 11).coerceAtMost(12)
+    val fillOpacity = opacity.surfaceAlpha(hasWallpaper = wallpaper != null)
+    val tileShape = PocketShapes.Compact
+    val railColor = colors.surface.copy(alpha = if (immersive) 0.86f else 0.94f)
+    val lastPeriod = remember(termCourses) { (termCourses.maxOfOrNull { it.lastPeriod ?: 11 } ?: 11).coerceIn(11, 12) }
     val scroll = rememberScrollState()
-    val localViewport = remember { GlassViewport() }
-    val glassViewport = immersiveViewport ?: localViewport
-    val scrollPosition = remember(pager, scroll) {
-        derivedStateOf { (pager.currentPage + pager.currentPageOffsetFraction) to scroll.value }
-    }
-    val glassPlacement = if (liquid && wallpaper != null) Modifier.onPlaced { localViewport.coordinates = it } else Modifier
     BoxWithConstraints(Modifier.fillMaxSize()) {
       val periodHeight = measuredTimetablePeriodHeight(termCourses, ((maxWidth - 38.dp) / 7).coerceAtLeast(1.dp))
       Column(Modifier.fillMaxSize().background(if (immersive) Color.Transparent else colors.surface)) {
@@ -257,7 +209,7 @@ internal fun TimetableScreen(courses: List<CourseSlot>, periods: List<Period>, s
         }
         TimetableDates(pager, semester, today)
         Box(Modifier.fillMaxWidth().weight(1f)) {
-          if (!immersive) TimetableWallpaper(wallpaper?.original, wallpaperFade, wallpaperBlur, glassPlacement)
+          if (!immersive) TimetableWallpaper(wallpaper, wallpaperFade, wallpaperBlur)
           Row(Modifier.fillMaxSize().verticalScroll(scroll)) {
             Box(Modifier.width(38.dp).height((timetableTop(lastPeriod, periodHeight) + periodHeight).dp).background(railColor)) {
                 (1..lastPeriod).forEach { number ->
@@ -281,7 +233,7 @@ internal fun TimetableScreen(courses: List<CourseSlot>, periods: List<Period>, s
               val pageWeek = page + 1
               val blocks = remember(termCourses, pageWeek, showInactive) {
                   val visible = termCourses.filter { it.visibleInTimetableWeek(pageWeek) }
-                  (1..7).associateWith { timetableBlocks(visible, it, pageWeek, showInactive) }
+                  timetableDays(visible, pageWeek, showInactive)
               }
               Row(Modifier.fillMaxSize()) {
               (1..7).forEach { day ->
@@ -306,41 +258,43 @@ internal fun TimetableScreen(courses: List<CourseSlot>, periods: List<Period>, s
                     dayBlocks.forEach { block ->
                         val group = block.groups.first()
                         val course = group.course
-                        val active = group.activePlacements(pageWeek).isNotEmpty()
+                        val active = pageWeek in group.weeks
                         val tile = colors.courseTileColors(cardStyle, course.code, course.name, dark, active, fillOpacity, course.customColorHex)
                         val tint = tile.accent.takeIf { active && course.customColorHex != null }
-                        val border = if (tint != null && cardStyle == CourseCardStyle.GlassOutline) cardStyle.tileBorder(dark, tint) else courseBorder
+                        val outline = if (tint != null && cardStyle == CourseCardStyle.GlassOutline) cardStyle.tileBorder(dark, tint) else courseBorder
                         val badge = if (active) courseBadge(course) else null
-                        val detailColor = if (liquid) tile.title.copy(alpha = 0.88f) else timetableMuted
                         val press = rememberPocketPress()
-                        Surface(color = if (liquid) Color.Transparent else tile.fill,
-                            shape = PocketShapes.Compact, border = border,
-                            modifier = Modifier.offset(y = timetableTop(block.first, periodHeight).dp).fillMaxWidth().height(timetableHeight(block.first, block.last, periodHeight).dp).padding(1.dp)
-                                .then(press.modifier()).clip(PocketShapes.Compact).combinedClickable(
+                        Box(Modifier.offset(y = timetableTop(block.first, periodHeight).dp)
+                                .fillMaxWidth().height(timetableHeight(block.first, block.last, periodHeight).dp).padding(1.dp)
+                                .graphicsLayer {
+                                    scaleX = press.scale.value
+                                    scaleY = press.scale.value
+                                    shape = tileShape
+                                    clip = true
+                                }
+                                .background(tile.fill)
+                                .then(if (outline != null) Modifier.border(outline, tileShape) else Modifier)
+                                .combinedClickable(
                                     interactionSource = press.interaction, indication = LocalIndication.current,
                                     onClick = { courseSheet = CourseSheetPage.Details(block.groups, pageWeek) },
                                     onLongClick = if (edits == null) null else ({
                                         courseSheet = CourseSheetPage.Details(block.groups, pageWeek, actionsFirst = true)
                                     }), onLongClickLabel = "课程操作")
                                 .semantics(mergeDescendants = true) { contentDescription = course.displayName + (if (!active) "，非本周课程" else "") + (if (block.groups.size > 1) "，共${block.groups.size}项安排" else "") }) {
-                            Box(Modifier.fillMaxSize().clipToBounds()) {
-                                if (liquid) GlassCourseLayer(wallpaper, glassViewport, tile.fill, dark, tint, scrollPosition, press.scale)
                                 CourseAccentBar(cardStyle, tile.accent)
                                 Column(Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 6.dp)) {
                                     if (badge != null) Text(badge, Modifier.align(Alignment.End), fontSize = 9.sp, lineHeight = 10.sp,
-                                        fontWeight = FontWeight.Medium, color = detailColor)
+                                        fontWeight = FontWeight.Medium, color = timetableMuted)
                                     Text(course.displayName,
                                         fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 15.sp,
-                                        color = tile.title, softWrap = true, style = LocalTextStyle.current.copy(shadow = textShadow))
+                                        color = tile.title, softWrap = true)
                                     Column(Modifier.weight(1f).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
-                                        Text(overviewLocation(group, pageWeek), fontSize = 10.sp, lineHeight = 13.sp, color = locationColor,
-                                            fontWeight = if (liquid) FontWeight.Medium else null,
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis, style = tabularTextStyle().copy(shadow = textShadow))
+                                        Text(overviewLocation(group, pageWeek), fontSize = 10.sp, lineHeight = 13.sp, color = timetableMuted,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis, style = tabularTextStyle())
                                         if (block.groups.size > 1) Text("另${block.groups.size - 1}项 ›", fontSize = 9.sp, lineHeight = 13.sp,
-                                            color = if (liquid) detailColor else timetableBlue, maxLines = 1, style = tabularTextStyle())
+                                            color = timetableBlue, maxLines = 1, style = tabularTextStyle())
                                     }
                                 }
-                            }
                         }
                     }
                 }
@@ -367,7 +321,7 @@ internal fun TimetableScreen(courses: List<CourseSlot>, periods: List<Period>, s
                 Text(if (edits == null) "左右滑动切周，灰色是非本周课程。点课块可查看各周地点与教师。"
                     else "左右滑动切周。点课块看详情，长按课块修改，长按空白格添加课程。",
                     fontSize = 12.sp, color = timetableMuted)
-                TimetableOpacitySlider(opacity, cardStyle)
+                TimetableOpacitySlider(opacity)
                 Text("有壁纸时生效。壁纸在设置 → 外观与启动中调整。", fontSize = 12.sp, color = timetableMuted)
                 if (edits != null) {
                     TextButton(onClick = {
@@ -397,16 +351,13 @@ internal fun TimetableScreen(courses: List<CourseSlot>, periods: List<Period>, s
 
 @Composable
 internal fun TimetableAppearancePreview(
-    wallpaper: TimetableWallpaperImages?, fade: Float, blur: Float,
+    wallpaper: Bitmap?, fade: Float, blur: Float,
     style: CourseCardStyle, grid: TimetableGridStyle, opacity: TimetableOpacity,
 ) {
     val colors = MaterialTheme.colorScheme
-    val fillAlpha = opacity.surfaceAlpha(style, LocalPocketDark.current, hasWallpaper = wallpaper != null)
-    val glassViewport = remember { GlassViewport() }
-    val glassPlacement = if (style == CourseCardStyle.LiquidGlass && wallpaper != null)
-        Modifier.onPlaced { glassViewport.coordinates = it } else Modifier
+    val fillAlpha = opacity.surfaceAlpha(hasWallpaper = wallpaper != null)
     Box(Modifier.fillMaxWidth().height(168.dp).clip(PocketShapes.Control).background(colors.surface)) {
-        TimetableWallpaper(wallpaper?.original, fade, blur, glassPlacement)
+        TimetableWallpaper(wallpaper, fade, blur)
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(24.dp).background(colors.surface), verticalAlignment = Alignment.CenterVertically) {
                 listOf("周一", "周二", "周三").forEach { day ->
@@ -415,9 +366,9 @@ internal fun TimetableAppearancePreview(
                     }
                 }
             }
-            PreviewCourseRow(0, "气象资料分析", "明德 N208", style, grid, fillAlpha, wallpaper, glassViewport, Modifier.weight(1f))
+            PreviewCourseRow(0, "气象资料分析", "明德 N208", style, grid, fillAlpha, Modifier.weight(1f))
             TimetableBreak("午休", wallpaper != null)
-            PreviewCourseRow(2, "天气学原理", "尚贤 606", style, grid, fillAlpha, wallpaper, glassViewport, Modifier.weight(1f))
+            PreviewCourseRow(2, "天气学原理", "尚贤 606", style, grid, fillAlpha, Modifier.weight(1f))
         }
     }
 }
@@ -426,31 +377,29 @@ internal fun TimetableAppearancePreview(
 private fun PreviewCourseRow(
     courseColumn: Int, title: String, room: String,
     style: CourseCardStyle, grid: TimetableGridStyle, opacity: Float,
-    wallpaper: TimetableWallpaperImages?, glassViewport: GlassViewport, modifier: Modifier,
+    modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = LocalPocketDark.current
     val tile = colors.courseTileColors(style, "preview", title, dark, active = true, opacity = opacity)
-    val liquid = style == CourseCardStyle.LiquidGlass
-    val textShadow = glassTextShadow(liquid, dark)
     Row(modifier.fillMaxWidth()) {
         repeat(3) { column ->
             Box(Modifier.weight(1f).fillMaxHeight().timetableGridBorder(grid, colors.outlineVariant)) {
                 if (column == courseColumn) {
                     Surface(Modifier.fillMaxSize().padding(2.dp), shape = PocketShapes.Compact,
-                        color = if (liquid) Color.Transparent else tile.fill, border = style.tileBorder(dark)) {
-                        Box(Modifier.fillMaxSize().clipToBounds()) {
-                            if (liquid) GlassCourseLayer(wallpaper, glassViewport, tile.fill, dark)
+                        color = tile.fill,
+                        border = style.tileBorder(dark)) {
+                        // Keep Surface's minimum width off the narrow accent, as in the timetable.
+                        Box(Modifier.fillMaxSize()) {
                             CourseAccentBar(style, tile.accent)
                             Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(title, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium,
                                     color = tile.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    style = LocalTextStyle.current.copy(shadow = textShadow))
+                                    style = LocalTextStyle.current)
                                 Text(room, fontSize = 10.sp, lineHeight = 13.sp,
-                                    color = if (liquid) colors.onSurface.copy(alpha = 0.85f) else timetableMuted,
-                                    fontWeight = if (liquid) FontWeight.Medium else null,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = tabularTextStyle().copy(shadow = textShadow))
+                                    color = timetableMuted,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = tabularTextStyle())
                             }
                         }
                     }
@@ -465,7 +414,7 @@ private fun PreviewCourseRow(
     // A refreshed snapshot can shorten the term before the pager's next measure clamps its page.
     val currentPage = pager.currentPage.coerceIn(0, pager.pageCount - 1)
     val pages = (maxOf(0, currentPage - 1)..minOf(pager.pageCount - 1, currentPage + 1)).toList()
-    val fill = if (LocalPocketImmersive.current) Color.Transparent else MaterialTheme.colorScheme.surface
+    val fill = MaterialTheme.colorScheme.surface.copy(alpha = if (LocalPocketImmersive.current) 0.86f else 1f)
     Row(Modifier.fillMaxWidth().background(fill).padding(vertical = 4.dp)) {
         Spacer(Modifier.width(38.dp))
         Layout(modifier = Modifier.weight(1f).clipToBounds(), content = {
@@ -497,7 +446,7 @@ private fun PreviewCourseRow(
                 rows.forEachIndexed { index, row ->
                     // Reading the fractional offset in placement avoids text measurement per frame.
                     val x = ((pages[index] - pager.currentPage - pager.currentPageOffsetFraction) * constraints.maxWidth).roundToInt()
-                    row.place(x, 0)
+                    row.placeWithLayer(x, 0)
                 }
             }
         }
@@ -516,7 +465,7 @@ private fun PreviewCourseRow(
     return remember(courses, width, density.density, density.fontScale, measurer, nameStyle, locationStyle, countStyle) {
         val locationHeight = with(density) { measurer.measure("地点\n待定", locationStyle, constraints = Constraints(maxWidth = width)).size.height.toDp().value }
         val countHeight = with(density) { measurer.measure("另10项 ›", countStyle).size.height.toDp().value }
-        (1..7).flatMap { timetableBlocks(courses, it, 1, true) }.maxOfOrNull { block ->
+        timetableDays(courses, 1, true).values.flatten().maxOfOrNull { block ->
             val footer = locationHeight + if (block.groups.size > 1) countHeight + 4 else 0f
             block.groups.maxOf { group ->
                 val nameHeight = with(density) {

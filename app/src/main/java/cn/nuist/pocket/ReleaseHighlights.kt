@@ -4,9 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,13 +31,13 @@ internal fun ReleaseHighlights(onDismiss: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("欢迎来到 v${BuildConfig.VERSION_NAME}", fontSize = 27.sp, lineHeight = 35.sp,
                     fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, style = tabularTextStyle())
-                Text("NUIST Pocket 正式版焕新", fontSize = 13.sp, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                Text("考试、课程和待办，一天的安排一起看", fontSize = 13.sp, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
             }
             Column(verticalArrangement = Arrangement.spacedBy(15.dp)) {
-                ReleaseFeature(Icons.Outlined.Star, "壁纸铺满，四张轮换", "通栏壁纸最多存四张，能随机换图、关闭淡化，液态玻璃和四套风格随手试。")
-                ReleaseFeature(Icons.Outlined.Edit, "课表长按就能改", "改简称、换颜色、停一节或跨周调课，长按空格加课，再同步也都在。")
-                ReleaseFeature(Icons.Outlined.CheckCircle, "待办跟着时间走", "定时待办和课程排进同一条时间轴，做完在日程里轻轻一勾。")
-                ReleaseFeature(Icons.Outlined.DateRange, "细节都带点弹性", "圆角抽屉、纱带滚轮，切页轻轻一淡，小组件的卡片也能一起调透。")
+                ReleaseFeature(Icons.Outlined.DateRange, "考试加入日程", "考前一天显示预告，考试当天在时间轴查看考场和座位。")
+                ReleaseFeature(Icons.Outlined.CheckCircle, "考完自动收起", "已结束的考试折叠在列表下方，点开仍能查看详情。")
+                ReleaseFeature(Icons.Outlined.Share, "大课表也只扫一次", "扫码配对后用蓝牙传课表。也可以继续用普通二维码或文件。")
+                ReleaseFeature(Icons.Outlined.DateRange, "沉浸式壁纸", "让壁纸延伸到所有主页，优化标题、卡片和导航栏的可读性。")
             }
             Spacer(Modifier.height(24.dp))
             Button(onClick = onDismiss, shape = CircleShape, interactionSource = press.interaction,

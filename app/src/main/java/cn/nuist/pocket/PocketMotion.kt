@@ -26,8 +26,9 @@ import androidx.compose.ui.unit.dp
 
 internal class PocketPress(val interaction: MutableInteractionSource, val scale: State<Float>) {
     fun modifier(modifier: Modifier = Modifier): Modifier = modifier.graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
+        val factor = scale.value
+        scaleX = factor
+        scaleY = factor
     }
 }
 
@@ -60,8 +61,9 @@ internal fun PocketNavigationIcon(icon: ImageVector, label: String, selected: Bo
     )
     Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
         Box(Modifier.requiredSize(64.dp, 32.dp).graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
+            val factor = scale.value
+            scaleX = factor
+            scaleY = factor
         }.drawBehind { drawRoundRect(color.value, cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2)) })
         Icon(icon, contentDescription = label)
     }

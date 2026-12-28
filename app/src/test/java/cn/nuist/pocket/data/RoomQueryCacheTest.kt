@@ -40,6 +40,14 @@ class RoomQueryCacheTest {
         assertEquals(listOf(saved), decodeRoomQueries("invalid").updatedWith(saved))
     }
 
+    @Test fun oldCacheWithoutPeriodFieldsIsNotEvidenceOfAvailability() {
+        val legacy = encodeRoomQueries(listOf(snapshot(date)))
+            .replace(Regex(""","JC\d+":"[01]_\d+""""), "")
+        assertFalse(legacy.contains("\"JC"))
+        val room = decodeRoomQueries(legacy).single().result.rooms.single()
+        assertEquals(Occupancy.UNKNOWN, room.status(1..11))
+    }
+
     @Test fun oldResultsAreMarkedBeforeTheyExpire() {
         val saved = snapshot(date)
         assertTrue(saved.isFresh(now.plusSeconds(299)))

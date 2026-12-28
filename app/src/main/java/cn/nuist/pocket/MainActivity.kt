@@ -1167,11 +1167,14 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
     val queryError = if (dateError) "请选择当前学期范围内的日期"
         else queries.error?.takeIf { it.first == queryKey }?.second
     val displayedRooms = matchingResult?.rooms ?: if (hasSnapshot) page.rows else emptyList()
-    val filtered = remember(displayedRooms, search, noMarkOnly, first, last) {
-        displayedRooms.filter {
-            it.name.contains(search.trim(), ignoreCase = true) && (!noMarkOnly || it.status(first..last) == Occupancy.NO_MARK)
-        }
+    val matches = remember(displayedRooms, search) {
+        val keyword = search.trim()
+        displayedRooms.filter { it.name.contains(keyword, ignoreCase = true) }
     }
+    val freeRooms = remember(matches, first, last) {
+        matches.filter { it.status(first..last) == Occupancy.NO_MARK }
+    }
+    val filtered = if (noMarkOnly) freeRooms else matches
     Column(Modifier.fillMaxSize()) {
             PageHeading("教室", when {
                 cacheLabel != null -> cacheLabel
@@ -1183,7 +1186,7 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
                 canQuery -> "选择楼栋和日期，查询自习时段的占用情况"
                 hasSnapshot -> "演示样例 · 2026年10月22日 · 虚构数据"
                 else -> "登录学校账号后查询教室占用"
-            } + "\n\n浅绿：无占用标记；蓝：有占用标记；灰：未知。\n无占用标记仅供自习选址参考，开放情况请以现场为准。\n\n查询结果会保存到本机。刷新需要有效的学校登录。", onSettings, settingsEnabled)
+            } + "\n\n浅绿表示空闲，蓝色表示占用，灰色表示数据未知。右上角状态对应所选节次。\n空闲仅指教务系统未安排占用，实际开放情况请以现场为准。\n\n查询结果会保存到本机。刷新需要有效的学校登录。", onSettings, settingsEnabled)
       LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 18.dp, top = 8.dp, end = 18.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item(key = "rooms-filters", contentType = "filters") {
             PocketCard(shape = PocketShapes.Hero) {
@@ -1228,7 +1231,7 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
                             unfocusedContainerColor = colors.surfaceContainerLow, focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("只看无占用标记", modifier = Modifier.weight(1f), fontSize = 14.sp)
+                        Text("只看空闲", modifier = Modifier.weight(1f), fontSize = 14.sp)
                         Switch(checked = noMarkOnly, onCheckedChange = { noMarkOnly = it })
                     }
                     Button(enabled = !querying, onClick = {
@@ -1244,25 +1247,38 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
                         })
                     }
                     if (querying) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    queryError?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
+                    if (cached != null && queryError == null && !querying && displayedRooms.any { room ->
+                            (1..11).all { room.status(it) == Occupancy.UNKNOWN }
+                        }) {
+                        Text("部分教室缺少节次数据，请刷新以核对空闲状态。", color = Muted, fontSize = 12.sp)
+                    }
+                    queryError?.let {
+                        val message = if (cached != null && !dateError) "刷新未完成，仍显示上次结果。$it" else it
+                        Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("第 $first–$last 节", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), style = tabularTextStyle())
+                Column(Modifier.weight(1f)) {
+                    Text("第 $first–$last 节", fontWeight = FontWeight.Medium, style = tabularTextStyle())
+                    if (hasSnapshot || matchingResult != null) Text("空闲 ${freeRooms.size} / ${matches.size} 间",
+                        fontSize = 12.sp, color = Muted, style = tabularTextStyle())
+                }
                 Text(if (cached != null) "$cacheLabel · ${formatSchoolTime(cached.fetchedAt.toString())} · ${cached.result.reportedTotal} 间"
                     else if (hasSnapshot) "${page.rows.size} 间演示教室" else "尚未查询", fontSize = 12.sp, color = Muted, style = tabularTextStyle())
             }
         }
-        if (matchingResult == null && !hasSnapshot && !querying) item {
+        if (matchingResult == null && !hasSnapshot && !querying && queryError == null) item {
             EmptyCard(if (canQuery) "选择时段后查询" else "登录后查看${building.title}",
                 if (canQuery) "选好楼栋、日期和节次，点击查询。" else "连接学校账号即可查询。", Icons.Outlined.Info)
-        } else if (filtered.isEmpty() && !querying) item {
-            EmptyCard("没有匹配的教室", if (hasSnapshot) "当前筛选只用于演示样例。" else "请调整节次、搜索条件，或关闭仅看无占用标记。", Icons.Outlined.Search)
+        } else if (filtered.isEmpty() && !querying && queryError == null) item {
+            EmptyCard("没有匹配的教室", if (hasSnapshot) "当前筛选只用于演示样例。" else "请调整节次、搜索条件，或关闭只看空闲。", Icons.Outlined.Search)
         }
         items(filtered, key = { it.code }, contentType = { "classroom" }) { room ->
             val state = remember(room, first, last) { room.status(first..last) }
+            val summary = remember(room) { room.dayOccupancySummary() }
             PocketCard() {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1285,6 +1301,8 @@ private fun RoomsScreen(page: ClassroomPage, periods: List<Period>, semester: Se
                             }
                         }
                     }
+                    if (summary.isNotEmpty()) Text(summary, color = Muted, fontSize = 12.sp,
+                        lineHeight = 18.sp, style = tabularTextStyle())
                 }
             }
         }
@@ -1319,8 +1337,8 @@ internal fun PeriodMenu(title: String, value: Int, options: List<Int>, modifier:
 @Composable
 private fun StatusPill(state: Occupancy) {
     val (title, color) = when (state) {
-        Occupancy.NO_MARK -> "无占用标记" to if (LocalPocketDark.current) Color(0xFF79D6B4) else Color(0xFF217A62)
-        Occupancy.OCCUPIED -> "有占用标记" to Blue
+        Occupancy.NO_MARK -> "空闲" to if (LocalPocketDark.current) Color(0xFF79D6B4) else Color(0xFF217A62)
+        Occupancy.OCCUPIED -> "占用" to Blue
         Occupancy.UNKNOWN -> "状态未知" to Muted
     }
     Surface(color = color.copy(alpha = 0.09f), shape = PocketShapes.Compact) {

@@ -69,6 +69,7 @@ internal fun SettingsScreen(preferences: AppPreferences, status: SettingsStatus,
     var backPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var showReleaseNotes by rememberSaveable { mutableStateOf(false) }
+    var checkingUpdate by rememberSaveable { mutableStateOf(false) }
     var choosingCalendar by rememberSaveable { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     fun back() { if (page == SettingsPage.HOME) actions.close() else { page = backPage; backPage = SettingsPage.HOME } }
@@ -115,6 +116,8 @@ internal fun SettingsScreen(preferences: AppPreferences, status: SettingsStatus,
                                 SettingsEntry("使用指南", "入门步骤、功能用法与常见问题", Icons.Outlined.Info) { page = SettingsPage.HELP }
                                 SettingsEntryDivider()
                                 SettingsEntry("本次更新", "v${BuildConfig.VERSION_NAME} · 更新小提示", Icons.Outlined.Info) { showReleaseNotes = true }
+                                SettingsEntryDivider()
+                                SettingsEntry("检查更新", "与 GitHub 最新正式版比对", Icons.Outlined.Refresh) { checkingUpdate = true }
                             } }
                             item {
                                 Column(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -236,6 +239,7 @@ internal fun SettingsScreen(preferences: AppPreferences, status: SettingsStatus,
             actions.calendar(date)
         }
         if (showReleaseNotes) ReleaseHighlights { showReleaseNotes = false }
+        if (checkingUpdate) UpdateDialog { checkingUpdate = false }
         if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("退出并清除本机数据？") },
             text = { Text("将清除学校登录会话、课表、考试、导入课表及当前培养类型的所有本地课程调整。个人待办、主题、壁纸与提醒偏好保留。") },
             confirmButton = { TextButton(onClick = { confirmClear = false; actions.logout() }) { Text("退出并清除") } },

@@ -58,6 +58,54 @@ class SchoolDataTest {
         assertEquals(Occupancy.OCCUPIED, decodeOccupancy("0_01,1_04"))
         assertEquals(Occupancy.NO_MARK, decodeOccupancy("0_01,0_04"))
     }
+    @Test fun incompleteOrCorruptRoomRowsCannotBecomeAllDayFree() {
+        fun parse(fields: String) = SchoolParser.classrooms(
+            """{"code":0,"datas":{"cxjsqk":{"rows":[{"JASDM":"A01",$fields}]}}}"""
+        ).rows.single()
+        val partial = (1..10).joinToString(",") { "\"JC$it\":null" }
+        for (suffix in listOf("", ",\"JC11\":\"\"", ",\"JC11\":\"unexpected\"", ",\"JC11\":{}")) {
+            assertEquals(Occupancy.UNKNOWN, parse(partial + suffix).status(1..11))
+        }
+        val mixed = parse(partial + ""","JC11":"1_01" """)
+        assertEquals(Occupancy.UNKNOWN, mixed.status(1..10))
+        assertEquals(Occupancy.OCCUPIED, mixed.status(1..11))
+    }
+    @Test fun explicitEmptyDaySurvivesCachingButMissingCacheFieldsStayUnknown() {
+        val fields = (1..11).joinToString(",") { "\"JC$it\":null" }
+        val room = SchoolParser.classrooms(
+            """{"code":0,"datas":{"cxjsqk":{"rows":[{"JASDM":"A01",$fields}]}}}"""
+        ).rows.single()
+        val cached = SchoolParser.classroom(SchoolParser.safeClassroomRow(room))
+        for (r in listOf(room, cached)) {
+            assertEquals(Occupancy.NO_MARK, r.status(1..11))
+            assertEquals(Occupancy.UNKNOWN, r.status(12))
+            assertEquals("", r.dayOccupancySummary())
+        }
+        assertEquals(Occupancy.UNKNOWN, SchoolParser.classroom(buildJsonObject {
+            put("JASDM", "A01")
+            (1..11).forEach { put("JC$it", JsonNull) }
+        }).status(1..11))
+    }
+
+    @Test fun occupiedSourcesGroupByConsecutivePeriodAndSurviveCache() {
+        val room = Classroom("A02", "示例", "A", "", 1, 50, (1..11).associateWith {
+            when (it) {
+                in 6..8 -> "1_02,0_04"
+                in 9..11 -> "0_02,1_04"
+                else -> "0_02,0_04"
+            }
+        })
+        for (r in listOf(room, SchoolParser.classroom(SchoolParser.safeClassroomRow(room)))) {
+            assertEquals("第6–8节 考试　第9–11节 借用", r.dayOccupancySummary())
+            assertEquals(Occupancy.NO_MARK, r.status(1..5))
+            assertEquals(Occupancy.OCCUPIED, r.status(5..6))
+        }
+        val multiple = room.copy(cells = mapOf(1 to "1_07,1_06,0_02,1_05,1_03,1_01,1_01", 3 to "1_99"))
+        val restored = SchoolParser.classroom(SchoolParser.safeClassroomRow(multiple))
+        assertEquals("教学、调课（待审核）、屏蔽、实验教学、实验借用", restored.occupiedLabels(1))
+        assertEquals("其他占用", restored.occupiedLabels(3))
+        assertEquals(Occupancy.UNKNOWN, restored.status(2))
+    }
     @Test fun syntheticRoomSamplesLoadAndCombineStatusAcrossPeriods() {
         val page = SchoolParser.classrooms(asset("rooms-demo.json"))
         assertEquals(6, page.total); assertEquals(6, page.rows.size)

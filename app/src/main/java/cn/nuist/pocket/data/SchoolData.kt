@@ -32,6 +32,23 @@ data class Classroom(
 ) {
     private val decodedCells = cells.mapValues { decodeOccupancy(it.value) }
     fun status(period: Int): Occupancy = decodedCells[period] ?: Occupancy.UNKNOWN
+    internal fun occupiedLabels(period: Int): String? {
+        if (status(period) != Occupancy.OCCUPIED) return null
+        return cells.getValue(period).orEmpty().split(',')
+            .filter { it.startsWith("1_") }.map { it.substringAfter('_') }.distinct().sorted()
+            .map { occupancyTypes[it] ?: "其他占用" }.distinct().joinToString("、")
+    }
+
+    internal fun dayOccupancySummary(): String = buildList {
+        var start = 1
+        while (start <= 11) {
+            val label = occupiedLabels(start)
+            var end = start
+            while (end < 11 && occupiedLabels(end + 1) == label) end++
+            if (label != null) add(if (start == end) "第${start}节 $label" else "第$start–${end}节 $label")
+            start = end + 1
+        }
+    }.joinToString("　")
     fun status(range: IntRange): Occupancy {
         if (range.isEmpty()) return Occupancy.UNKNOWN
         var hasUnknown = false
@@ -46,7 +63,11 @@ data class Classroom(
     }
 }
 
-/** 只识别已观察到的0/1标记；不推断01/04对应的业务类型。无标记不等于开放。 */
+// 教务系统资源占用图例（2026-12-27）。同一节可以有多个来源。
+private val occupancyTypes = mapOf(
+    "01" to "教学", "02" to "考试", "03" to "调课（待审核）", "04" to "借用",
+    "05" to "屏蔽", "06" to "实验教学", "07" to "实验借用",
+)
 private val OccupancyToken = Regex("[01]_[0-9]+")
 fun decodeOccupancy(value: String?): Occupancy {
     if (value.isNullOrBlank()) return Occupancy.UNKNOWN
@@ -156,16 +177,21 @@ object SchoolParser {
 
     fun classrooms(raw: String): ClassroomPage {
         val data = module(raw, "cxjsqk")
-        val rooms = rows(data).map(::classroom)
+        val rooms = rows(data).map { row ->
+            // 官网整天空闲结果与 11 个显式 JSON null 一致。旧缓存会省略未知字段，
+            // 因此只在接口解析时判断，缺字段、空串及局部 null 仍为未知。
+            val allDayFree = (1..11).all { row["JC$it"] === JsonNull }
+            classroom(row, allDayFree)
+        }
         return ClassroomPage(rooms, data.int("totalSize")?.takeIf { it >= 0 },
             data.int("pageNumber") ?: 1, data.int("pageSize") ?: rooms.size)
     }
 
-    internal fun classroom(row: JsonObject): Classroom = Classroom(
+    internal fun classroom(row: JsonObject, allDayFree: Boolean = false): Classroom = Classroom(
         row.string("JASDM") ?: throw SchoolDataException("教室缺少编码"),
         row.string("JASMC") ?: "未命名教室", row.string("JXLDM").orEmpty(),
         row.string("JASLXDM_DISPLAY").orEmpty(), row.int("LC"), row.int("SKZWS"),
-        (1..20).associateWith { row.string("JC$it") },
+        (1..20).associateWith { if (allDayFree && it <= 11) "0_0" else row.string("JC$it") },
     )
 
     internal fun safeClassroomRow(room: Classroom): JsonObject = buildJsonObject {
@@ -175,7 +201,12 @@ object SchoolParser {
         room.cells.keys.forEach { number ->
             when (room.status(number)) {
                 Occupancy.NO_MARK -> put("JC$number", "0_0")
-                Occupancy.OCCUPIED -> put("JC$number", "1_0")
+                Occupancy.OCCUPIED -> {
+                    // Only persist active, allowlisted type codes, never arbitrary response text.
+                    val codes = room.cells[number].orEmpty().split(',').filter { it.startsWith("1_") }
+                        .map { it.substringAfter('_') }.map { if (it in occupancyTypes) it else "0" }.distinct()
+                    put("JC$number", codes.joinToString(",") { "1_$it" })
+                }
                 Occupancy.UNKNOWN -> Unit
             }
         }
